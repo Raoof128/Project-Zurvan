@@ -471,6 +471,59 @@ def _os_user() -> str:
         return "unknown"
 
 
+class QuestionError(ValueError):
+    """A refused resolve, with a closed code: QUESTION_UNKNOWN,
+    QUESTION_ALREADY_ANSWERED or ANSWER_REQUIRED."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(f"{code}: {message}")
+        self.code = code
+
+
+def resolve_question(q_id: str, answer: str) -> bool:
+    """Mark one question answered by APPENDING to its own block.
+
+    Nothing is removed: the question stays where it was, so a later reader can
+    still see what was asked and what settled it. Validated before any byte
+    lands; one write, inside the caller's operation like every memory write.
+    """
+    require_active_operation("memory.resolve_question()")
+    from scripts.question_routing import (ANSWERED_MARK, all_questions_paths,
+                                          is_answered, question_blocks)
+    answer = " ".join((answer or "").split())
+    if not answer:
+        raise QuestionError("ANSWER_REQUIRED", "an empty answer settles nothing")
+    id_line = f"- **ID**: {q_id.strip()}"
+    for path in all_questions_paths():
+        if not os.path.exists(path):
+            continue
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        lines = text.splitlines()
+        for start, end in question_blocks(text):
+            block = lines[start:end]
+            if id_line not in (line.strip() for line in block):
+                continue
+            if is_answered(block):
+                raise QuestionError("QUESTION_ALREADY_ANSWERED",
+                                    f"question {q_id} already carries an answer")
+            # after the block's last non-blank line, so the blank separator
+            # before the next `## Q:` stays where it was
+            last = end
+            while last > start and not lines[last - 1].strip():
+                last -= 1
+            stamp = datetime.now().date().isoformat()
+            lines.insert(last, f"{ANSWERED_MARK} {stamp} — {answer}")
+            new_text = "\n".join(lines) + ("\n" if text.endswith("\n") else "")
+            if not write_file_safely(path, new_text):
+                print("Failed to securely write the answer.")
+                return False
+            append_to_log("Question Answered", f"{q_id}: {answer[:200]}")
+            print(f"Marked question {q_id} answered in {path}")
+            return True
+    raise QuestionError("QUESTION_UNKNOWN", f"no question with ID {q_id}")
+
+
 def add_question(question: str, reason: str, tags: List[str]):
     require_active_operation("memory.add_question()")
     q_id = str(uuid.uuid4())[:8]

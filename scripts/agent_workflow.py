@@ -194,15 +194,19 @@ def project_digest(project: str, root: Path | None = None) -> str:
         if f.exists():
             oq_text += f.read_text(encoding="utf-8") + "\n"
     if oq_text:
-        block_q, block_tags = "", ""
+        from scripts.question_routing import ANSWERED_MARK
+        block_q, block_tags, block_answered = "", "", False
         blocks = []
         for line in oq_text.splitlines() + ["## Q:"]:
             if line.startswith("## Q:"):
-                if block_q:
+                # an answered question is settled, not open (2026-11-29)
+                if block_q and not block_answered:
                     blocks.append((block_q, block_tags))
-                block_q, block_tags = line[5:].strip(), ""
+                block_q, block_tags, block_answered = line[5:].strip(), "", False
             elif "**Tags**:" in line:
                 block_tags = line.split("**Tags**:", 1)[1]
+            elif line.startswith(ANSWERED_MARK):
+                block_answered = True
         for q, qtags in blocks:
             tag_list = [_norm(t) for t in qtags.replace(",", " ").split()]
             if _matches(name, tokens, q, tag_list):

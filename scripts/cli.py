@@ -401,6 +401,11 @@ def _main():
     q_add.add_argument("--question", required=True)
     q_add.add_argument("--reason", required=True)
     q_add.add_argument("--tags", nargs="+", default=[])
+    q_resolve = question_sub.add_parser(
+        "resolve", help="mark a question answered (appends to it; nothing is removed)")
+    q_resolve.add_argument("question_id", help="the question's ID line, e.g. 3f2a9c1b")
+    q_resolve.add_argument("--answer", required=True,
+                           help="what settled it, ideally naming where (entry, commit, page)")
     
     # zurvan search
     search_parser = subparsers.add_parser("search", help="Search memory")
@@ -1061,6 +1066,14 @@ def _main():
     elif args.command == "question" and args.action == "add":
         if add_question(args.question, args.reason, args.tags) is False:
             sys.exit(1)
+    elif args.command == "question" and args.action == "resolve":
+        from scripts.memory import QuestionError, resolve_question
+        try:
+            if resolve_question(args.question_id, args.answer) is False:
+                sys.exit(1)
+        except QuestionError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(2)
     elif args.command == "search":
         try:
             search_memory(

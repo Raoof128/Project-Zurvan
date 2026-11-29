@@ -59,10 +59,32 @@ def all_questions_paths():
             str(PROJECT_ROOT / "wiki" / PRIVATE_FILE)]
 
 
+#: Appended to a question's block by `zurvan question resolve`. The question
+#: stays in the file — readable, searchable, citable — and stops counting as
+#: open. Before 2026-11-29 nothing could represent "answered", so the open
+#: count only ever grew.
+ANSWERED_MARK = "- **Answered**:"
+
+
+def question_blocks(text: str) -> list:
+    """`[(start, end)]` line ranges, one per `## Q:` block, `end` exclusive."""
+    lines = text.splitlines()
+    starts = [i for i, line in enumerate(lines) if line.startswith("## Q:")]
+    return [(s, starts[k + 1] if k + 1 < len(starts) else len(lines))
+            for k, s in enumerate(starts)]
+
+
+def is_answered(block_lines) -> bool:
+    return any(line.startswith(ANSWERED_MARK) for line in block_lines)
+
+
 def count_questions(paths=None) -> int:
+    """OPEN questions: an answered block is not counted."""
     total = 0
     for p in (paths or all_questions_paths()):
         if os.path.exists(p):
             with open(p, encoding="utf-8") as fh:
-                total += sum(1 for line in fh if line.startswith("## Q:"))
+                lines = fh.read().splitlines()
+            total += sum(1 for s, e in question_blocks("\n".join(lines))
+                         if not is_answered(lines[s:e]))
     return total
