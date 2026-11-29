@@ -131,17 +131,32 @@ for f in tracked:
     except OSError: continue
     if any(re.search(re.escape(n), t, re.I) for n in names): bad.append(f)
 check("no private project name in any tracked file", not bad, f"{bad[:3]}")
-# data/traces/ are FROZEN research artifacts (standing invariant: must not be
-# mutated). One June provenance trace contains gold item #1 verbatim, which
-# predates this policy and cannot be edited without breaking a frozen artifact.
-# Named explicitly so the exception is auditable rather than silent.
-FROZEN_EXCEPTIONS = {"data/traces/"}
-gbad=[f for f in tracked
-      if f.endswith((".py",".md",".json",".sh"))
-      and not any(f.startswith(x) for x in FROZEN_EXCEPTIONS)
-      and any(g.lower() in pathlib.Path(f).read_text(encoding="utf-8",errors="ignore").lower()
-              for g in GOLD)]
-check("no gold item verbatim in any tracked file (frozen traces excepted)", not gbad, f"{gbad[:3]}")
+# FROZEN research artifacts (standing invariant: must not be mutated). Gold
+# INDEX 0's query is verbatim in all five, which predates the instrument itself
+# — the provenance pilot was committed in June 2026, the gold set authored on
+# 16 Sep 2026 — so INDEX 0 was never a blind item and none of these can be
+# edited without breaking a frozen artifact. Named so each exception is
+# auditable rather than silent.
+#
+# The three eval/*.jsonl files are named here as of 2026-11-29. Until then this
+# check filtered on `.endswith((".py",".md",".json",".sh"))`, so a `.jsonl`,
+# `.txt`, `.yaml`, `.toml`, `.csv` or extensionless tracked file was never
+# examined at all: the three below passed by EXTENSION ACCIDENT, not by a stated
+# exception, and a gold item newly written into any such file would have been
+# reported PASS. The check now scans every tracked file it can decode, which is
+# what the private-project-name check above it already did.
+FROZEN_EXCEPTIONS = {"data/traces/",
+                     "eval/provenance_real_gold.jsonl",
+                     "eval/provenance_real_gold_1b.jsonl",
+                     "eval/provenance_real_queries.jsonl"}
+gbad=[]
+for f in tracked:
+    if any(f.startswith(x) for x in FROZEN_EXCEPTIONS):
+        continue
+    try: t = pathlib.Path(f).read_text(encoding="utf-8", errors="ignore").lower()
+    except OSError: continue
+    if any(g.lower() in t for g in GOLD): gbad.append(f)
+check("no gold item verbatim in any tracked file (frozen artifacts excepted)", not gbad, f"{gbad[:3]}")
 
 shutil.rmtree(root.parent, ignore_errors=True)
 print(f"\n{'='*60}\nRED TEAM: {sum(1 for _,p,_ in results if p)}/{len(results)} passed")

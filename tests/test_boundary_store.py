@@ -255,3 +255,45 @@ def test_a_release_granted_under_an_older_detector_does_not_carry_over(tmp_path)
     conn.close()
     assert boundary.scan(root, secret, sink="PUBLIC_ARTIFACT").blocked, (
         "a release from an older detector version must not still declassify")
+
+
+# ── rebuild must prune the literal registry (2026-11-29) ─────────────────────
+
+def test_a_rebuild_unregisters_a_literal_that_left_the_instrument(tmp_path):
+    """`build` DELETEs fingerprints and origins but never touched `literals`.
+
+    Nothing could therefore be unregistered. Found 2026-11-29 while removing the
+    50 annotation literals: after fixing the registration rule and rebuilding,
+    the store still held 100 literals for a 50-item instrument. The stale rows
+    are invisible rather than orphaned — `_opaque_origin_id` is derived from the
+    relative path and class, so a rebuilt origin keeps the same id and the dead
+    literals still join to a live origin.
+
+    A registry that only grows cannot represent a retired instrument item, and
+    enforces strings whose protected source no longer contains them.
+    """
+    import scripts.boundary as b
+    root = tmp_path / "b"
+    store.init(root, k=K, w=W)
+    gold = root / "instruments" / "g.jsonl"
+    gold.parent.mkdir(parents=True, exist_ok=True)
+    gold.write_text('{"query": "the first synthetic gold probe item"}\n'
+                    '{"query": "the second synthetic gold probe item"}\n',
+                    encoding="utf-8")
+    b.build(root)
+
+    conn = store.open_db(root)
+    before = conn.execute("SELECT COUNT(*) FROM literals").fetchone()[0]
+    conn.close()
+    assert before == 2, before
+
+    gold.write_text('{"query": "the first synthetic gold probe item"}\n',
+                    encoding="utf-8")
+    b.build(root)
+
+    conn = store.open_db(root)
+    after = conn.execute("SELECT COUNT(*) FROM literals").fetchone()[0]
+    conn.close()
+    assert after == 1, (
+        f"{after} literals after rebuilding a 1-item instrument: the registry "
+        "was not pruned, so a withdrawn item stays enforced forever")

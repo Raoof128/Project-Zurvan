@@ -80,6 +80,27 @@ def _opaque_origin_id(conn, rel_path: str, source_class: str) -> str:
 # item drops under this line, rather than letting it vanish.
 MIN_LITERAL_LEN = 8
 
+#: Fields that CARRY an evaluation item. Holding one of these tells you what the
+#: instrument asks, so it is protected material.
+ITEM_FIELDS = frozenset({"query", "question", "text", "answer", "prompt"})
+
+#: Fields that merely DESCRIBE an item. Holding one tells you nothing about what
+#: the instrument asks or which documents it expects, so registering it protects
+#: nothing — while costing a permanent false positive, because an annotation is
+#: written in the project's own vocabulary and therefore recurs in the project's
+#: own prose.
+#:
+#: Measured 2026-11-29: registering `notes` put 50 extra literals in the
+#: registry, 6 of which matched ordinary text in README.md, CHANGELOG.md,
+#: docs/agents-history.md, docs/API.md, docs/TESTING.md, docs/release/snapshots.md,
+#: docs/evidence/workflows.md, docs/workflows_and_plans.md, scripts/check.sh and
+#: scripts/policy_rules.py. `boundary audit` reported 23 of 669 tracked files
+#: blocked, and the ONE genuine collision was indistinguishable from the noise.
+ANNOTATION_FIELDS = frozenset({
+    "notes", "note", "category", "comment", "rationale", "difficulty",
+    "stratum", "grading", "annotation_method", "generator_version",
+})
+
 
 def _instrument_literals(data: bytes):
     """Yield the individual items of an instrument file.
@@ -88,6 +109,17 @@ def _instrument_literals(data: bytes):
     under T — so D1 cannot reach them by construction. They must be registered
     as D2 literals or the INSTRUMENT class is unenforceable. The gauntlet found
     this: its instrument item is 47 bytes against a 64-byte threshold.
+
+    A JSON object's fields are not equal. An ITEM field is protected; an
+    ANNOTATION field is not, and registering it is actively harmful (see
+    ANNOTATION_FIELDS). An UNKNOWN field is registered, because the failure
+    directions are not symmetric: over-registration is noise, while silent
+    under-registration leaves part of the instrument unprotected. It must not
+    stay unknown, so `test_every_field_of_a_protected_instrument_is_classified`
+    fails on a field name that is in neither set.
+
+    A non-JSON line has no field name to classify and is registered whole, which
+    is what the gauntlet's plain-text instrument relies on.
     """
     import json
     try:
@@ -104,11 +136,18 @@ def _instrument_literals(data: bytes):
             if len(line) >= MIN_LITERAL_LEN:
                 yield line
             continue
-        values = obj.values() if isinstance(obj, dict) else (
-            obj if isinstance(obj, list) else [obj])
-        for v in values:
-            if isinstance(v, str) and len(v) >= MIN_LITERAL_LEN:
-                yield v
+        if isinstance(obj, dict):
+            pairs = obj.items()
+        elif isinstance(obj, list):
+            pairs = ((None, v) for v in obj)
+        else:
+            pairs = ((None, obj),)
+        for key, v in pairs:
+            if not isinstance(v, str) or len(v) < MIN_LITERAL_LEN:
+                continue
+            if key in ANNOTATION_FIELDS:
+                continue
+            yield v
 
 
 def _is_initialised(root) -> bool:
@@ -141,6 +180,14 @@ def build(root) -> BuildResult:
             cfg = store.read_config(conn)
             conn.execute("DELETE FROM fingerprints")
             conn.execute("DELETE FROM origins")
+            # `literals` must go too. Without this the registry only ever grew:
+            # nothing could be unregistered, so a withdrawn instrument item (or,
+            # as on 2026-11-29, a field that should never have been registered)
+            # stayed enforced forever. The rows are not even orphaned —
+            # `_opaque_origin_id` is deterministic, so a rebuilt origin keeps its
+            # id and the dead literals still join to a live origin. Every
+            # literal is re-registered below from the same immutable snapshot.
+            conn.execute("DELETE FROM literals")
             for sub, cls in store.PROTECTED_TREES:
                 d = root / sub
                 if not d.is_dir():

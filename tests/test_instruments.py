@@ -95,3 +95,94 @@ def test_no_instrument_item_falls_below_the_registration_floor():
     items = [json.loads(l)["query"] for l in open(gold_path(), encoding="utf-8") if l.strip()]
     too_short = [i for i, q in enumerate(items, 1) if len(q.encode()) < MIN_LITERAL_LEN]
     assert not too_short, f"instrument items below the D2 floor: {too_short}"
+
+
+# ── what counts as an instrument ITEM (2026-11-29) ───────────────────────────
+#
+# `boundary audit` blocked 23 of 669 tracked files. Six of the seven D2
+# INSTRUMENT spans in already-public files were not evaluation items at all:
+# they were the `notes` ANNOTATION on gold INDEX 7, 20, 29, 37, 39 and 46, which
+# are short remarks written in this project's own vocabulary ("...architecture",
+# "...quality gate"). `_instrument_literals` registered every JSON string field
+# of >= MIN_LITERAL_LEN bytes, so 50 items produced 100 literals, and the
+# annotation half matched ordinary prose in README.md, CHANGELOG.md, docs/ and
+# scripts/ forever.
+#
+# This is the false-positive mechanism, not a judgement call: an annotation
+# cannot be leaked, because holding it tells you nothing about which documents
+# the item expects. Registering it only drowns the real signal — and it did:
+# the one genuine collision (gold INDEX 0, whose QUERY is verbatim in the frozen
+# `eval/provenance_real_*.jsonl`) sat in a list of 23 blocked files for two
+# weeks, indistinguishable from the noise.
+
+def test_an_annotation_is_not_registered_as_an_instrument_literal(tmp_path):
+    """The `notes` field is a remark ABOUT an item, never the item."""
+    from scripts.boundary.scan import _instrument_literals
+    data = json.dumps({"query": "which decision delayed vector search and why",
+                       "expected_paths": ["wiki/decisions/x.md"],
+                       "notes": "architecture overview"}).encode() + b"\n"
+
+    yielded = list(_instrument_literals(data))
+
+    assert "which decision delayed vector search and why" in yielded
+    assert "architecture overview" not in yielded, (
+        "an annotation field was registered as a protected literal; it matches "
+        "ordinary prose and produces permanent false positives")
+
+
+def test_the_live_instrument_registers_one_literal_per_item(tmp_path):
+    """50 items must yield 50 literals, not 100.
+
+    The count is the whole finding: a registry twice the size of the instrument
+    is half noise.
+    """
+    from scripts.boundary.scan import _instrument_literals
+    from scripts.instruments import gold_path
+    raw = open(gold_path(), "rb").read()
+    n_items = sum(1 for line in raw.decode("utf-8").splitlines() if line.strip())
+
+    literals = list(_instrument_literals(raw))
+
+    # bound to an int FIRST: `assert len(literals) == n` lets pytest's assertion
+    # introspection print the list, which puts gold items in the test log — the
+    # exact disclosure this module exists to prevent. Found by running it.
+    n_literals = len(literals)
+
+    assert n_literals == n_items, (
+        f"{n_literals} literals for {n_items} items: a non-item field is "
+        "still being registered")
+
+
+def test_every_field_of_a_protected_instrument_is_classified():
+    """Fail-closed on schema drift.
+
+    A new field is registered by default (over-registration is noise; silent
+    under-registration would leave the instrument unprotected) — but it must not
+    stay unclassified, because nobody would notice the noise until an audit
+    blocked an unrelated file. A new field name fails here instead.
+    """
+    from scripts.boundary.scan import ANNOTATION_FIELDS, ITEM_FIELDS
+    from scripts.instruments import gold_path
+    seen = set()
+    for line in open(gold_path(), encoding="utf-8"):
+        line = line.strip()
+        if not line:
+            continue
+        obj = json.loads(line)
+        seen.update(k for k, v in obj.items() if isinstance(v, str))
+
+    unclassified = sorted(seen - ITEM_FIELDS - ANNOTATION_FIELDS)
+    assert not unclassified, (
+        f"unclassified string field(s) in the live instrument: {unclassified}; "
+        "add each to ITEM_FIELDS or ANNOTATION_FIELDS in scripts/boundary/scan.py")
+
+
+def test_a_bare_line_instrument_is_still_registered_whole(tmp_path):
+    """Not every instrument is JSON. A plain-text item has no field name to
+    classify, so it must keep being registered exactly as before."""
+    from scripts.boundary.scan import _instrument_literals
+
+    yielded = list(_instrument_literals(b"a plain text gold item\nshort\n"))
+
+    assert "a plain text gold item" in yielded
+    assert "short" not in yielded          # still below MIN_LITERAL_LEN
