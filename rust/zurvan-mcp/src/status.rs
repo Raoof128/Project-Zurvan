@@ -161,17 +161,34 @@ pub fn stamp_for(cfg: &Config, served: &Served, cache: &MetaCache, extra: &[Stri
     if std::env::var("ZURVAN_MCP_STAMP").as_deref() == Ok("0") {
         return String::new();
     }
-    let ledger_rev = ledger(cfg).map(|(r, _)| r);
+    let led = crate::store::ledger_full(cfg);
+    let ledger_rev = led.as_ref().map(|l| l.0);
+    // A ledger that is not CLEAN is named (IOU-6): `ledger()` always read the
+    // state, and the stamp dropped it, so a result from a SUSPECT store looked
+    // like any other.
+    let ledger_part = match &led {
+        Some((r, state, _)) if state != "CLEAN" => format!("ledger rev {r} {state}"),
+        _ => format!("ledger rev {}", opt(ledger_rev)),
+    };
     let mut parts = match served {
-        Served::LiveFiles => vec!["live files".to_string(), format!("ledger rev {}", opt(ledger_rev))],
-        Served::NoIndex => vec!["index unavailable".to_string(), format!("ledger rev {}", opt(ledger_rev))],
+        Served::LiveFiles => vec!["live files".to_string(), ledger_part],
+        Served::NoIndex => vec!["index unavailable".to_string(), ledger_part],
         Served::Index(m) => {
             let mut parts = vec![
                 format!("index rev {} built {}", opt(m.built_from_revision), built_minute_utc(m.built_at.as_deref())),
-                format!("ledger rev {}", opt(ledger_rev)),
+                ledger_part,
             ];
+            if let Some((n, _, digest)) = &led {
+                if let Some(reason) = invalid_reason(m.built_from_revision, m.built_from_manifest.as_deref(), *n, digest) {
+                    parts.push(format!("INVALID: {reason}"));
+                }
+            }
             if let (Some(n), Some(r)) = (ledger_rev, m.built_from_revision) {
-                parts.push(format!("{} writes since", n - r));
+                // A stamp ahead of the ledger is INVALID above; a negative
+                // count is not a count.
+                if n >= r {
+                    parts.push(format!("{} writes since", n - r));
+                }
             }
             let still_current = cache.index(cfg).map(|c| c.generation == m.generation).unwrap_or(false);
             parts.push(if still_current {
@@ -187,6 +204,34 @@ pub fn stamp_for(cfg: &Config, served: &Served, cache: &MetaCache, extra: &[Stri
     };
     parts.extend(extra.iter().cloned());
     format!("[{}]", parts.join(" · "))
+}
+
+/// The Z0 coherence verdict for an index, mirroring `stamp_verdict` in
+/// scripts/derived_health.py word for word. `None` for COHERENT+CURRENT and
+/// COHERENT+STALE — stale is normal; only INVALID means "do not trust this
+/// store's provenance". One wording difference: a non-numeric stamp already
+/// parses to `None` in `index_meta` (store.rs), so it reads as unstamped
+/// where Python says "stamp '…' is not a revision". Both are INVALID.
+///
+/// Not `index_health`, as IOU-6 was first written: promotion already refuses
+/// an index failing `check_index_health(deep=True)`, so every served index
+/// would stamp "healthy" — a constant. The case the stamp could hide is an
+/// index whose revision or manifest the ledger does not vouch for.
+fn invalid_reason(built: Option<i64>, manifest: Option<&str>, ledger_rev: i64, ledger_digest: &str) -> Option<&'static str> {
+    let Some(built) = built else {
+        return Some("no truthful source snapshot (unstamped build)");
+    };
+    if built > ledger_rev {
+        return Some("stamp names a revision the ledger has not reached");
+    }
+    if built == ledger_rev {
+        if let Some(m) = manifest {
+            if !m.is_empty() && !ledger_digest.is_empty() && m != ledger_digest {
+                return Some("stamp's manifest is not the ledger's at that revision");
+            }
+        }
+    }
+    None
 }
 
 /// Orient's `## Top pages` header (F6, plan Task 7): those pages are read from
@@ -329,6 +374,61 @@ mod tests {
         let cfg2 = Config::resolve_from(Some(bare.path().to_path_buf()), |_| None);
         assert_eq!(stamp_for(&cfg2, &Served::LiveFiles, &MetaCache::default(), &[]), "[live files · ledger rev ?]");
         assert_eq!(stamp_for(&cfg2, &Served::NoIndex, &MetaCache::default(), &[]), "[index unavailable · ledger rev ?]");
+    }
+
+    /// IOU-6, narrowed (2026-11-29). The stamp must not present an index the
+    /// ledger cannot vouch for as current. `index_health` in the stamp, as the
+    /// IOU was first written, would have been a constant: promotion already
+    /// refuses an index that fails `check_index_health(deep=True)`. What the
+    /// stamp could hide is the Z0 coherence verdict — scripts/derived_health.py
+    /// `stamp_verdict`, whose reasons are mirrored here word for word.
+    fn stamp_with(rev: Option<&str>, manifest: Option<&str>, ledger_rev: i64, state: &str) -> String {
+        let (_d, cfg) = root_with_files();
+        let mut meta: Vec<(&str, &str)> = vec![("built_at", "2026-10-18T08:23:19.137571+00:00")];
+        if let Some(r) = rev { meta.push(("built_from_revision", r)); }
+        if let Some(m) = manifest { meta.push(("built_from_manifest", m)); }
+        search_db(&cfg.search_db, "sentence_transformers", "all-MiniLM-L6-v2",
+                  &[chunk("a", "wiki/a.md", "2000-01-01T00:00:00")], &meta);
+        registry_db(&cfg.registry_db, ledger_rev, state);   // ledger manifest digest is "d"
+        let cache = MetaCache::default();
+        let served = Served::Index(cache.index(&cfg).unwrap());
+        stamp_for(&cfg, &served, &cache, &[])
+    }
+
+    #[test]
+    fn stamp_says_invalid_when_the_manifest_is_not_the_ledgers() {
+        // Same revision, different manifest: before this, it read as fully current.
+        let s = stamp_with(Some("751"), Some("abc"), 751, "CLEAN");
+        assert!(s.contains("INVALID: stamp's manifest is not the ledger's at that revision"), "{s}");
+    }
+
+    #[test]
+    fn stamp_says_invalid_for_a_revision_the_ledger_has_not_reached() {
+        let s = stamp_with(Some("760"), Some("d"), 751, "CLEAN");
+        assert!(s.contains("INVALID: stamp names a revision the ledger has not reached"), "{s}");
+        assert!(!s.contains("writes since"), "a negative write count is not a count: {s}");
+    }
+
+    #[test]
+    fn stamp_says_invalid_for_an_unstamped_build() {
+        let s = stamp_with(None, None, 751, "CLEAN");
+        assert!(s.contains("INVALID: no truthful source snapshot (unstamped build)"), "{s}");
+    }
+
+    #[test]
+    fn a_coherent_index_carries_no_verdict() {
+        // Current and stale are both normal; only INVALID is news.
+        assert!(!stamp_with(Some("751"), Some("d"), 751, "CLEAN").contains("INVALID"));
+        assert!(!stamp_with(Some("745"), None, 751, "CLEAN").contains("INVALID"));
+    }
+
+    #[test]
+    fn stamp_names_a_ledger_that_is_not_clean() {
+        // `ledger()` already reads the state; the stamp used to drop it, so
+        // every result from a SUSPECT store looked like any other.
+        let s = stamp_with(Some("745"), None, 751, "SUSPECT");
+        assert!(s.contains("ledger rev 751 SUSPECT"), "{s}");
+        assert!(stamp_with(Some("745"), None, 751, "CLEAN").contains("ledger rev 751 ·"));
     }
 
     #[test]

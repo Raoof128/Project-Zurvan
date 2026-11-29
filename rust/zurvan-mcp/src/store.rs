@@ -263,6 +263,18 @@ pub fn open_graph_at(cfg: &Config) -> Result<(Connection, Generation), String> {
 }
 
 /// `knowledge_state` of the revision ledger: (current_revision, state).
+/// `(revision, state, manifest_digest)` in one read — what the §7.8 stamp
+/// needs to judge coherence (IOU-6) without a second query.
+pub fn ledger_full(cfg: &Config) -> Option<(i64, String, String)> {
+    let conn = open_ro(&cfg.registry_db).ok()?;
+    conn.query_row(
+        "SELECT current_revision, state, manifest_digest FROM knowledge_state WHERE id = 1",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+    .ok()
+}
+
 pub fn ledger(cfg: &Config) -> Option<(i64, String)> {
     let conn = open_ro(&cfg.registry_db).ok()?;
     conn.query_row("SELECT current_revision, state FROM knowledge_state WHERE id = 1", [], |r| {
