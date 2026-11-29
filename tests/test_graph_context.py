@@ -58,3 +58,83 @@ def test_expand_graph_context_opens_read_only(tmp_path, monkeypatch):
     assert seen, "the reader opened nothing"
     target, kwargs = seen[0]
     assert target.startswith("file:") and "mode=ro" in target and kwargs.get("uri") is True
+
+
+# ── IOU-4: one canonical expansion order, the one the Rust server defines ────
+#
+# Design §4.6 (2026-10-19) found `expand_graph_context` nondeterministic: each
+# BFS frontier was `list(set_of_str)`, ordered by PYTHONHASHSEED, which is
+# random per process. The set of nodes reached never changed, but WHICH frontier
+# node got credit for reaching one did — so for a node reachable two ways,
+# `relation` read `incoming:` in one process and `outgoing:` in the next, and
+# ties in the final sort kept that arbitrary order. The Rust port defined the
+# canonical order (rust/zurvan-mcp/src/graph.rs `expand`); Python now follows
+# it exactly, so parity no longer needs order-normalised comparison.
+
+def _graph(tmp_path, nodes, edges):
+    db = str(tmp_path / "g.sqlite")
+    setup_graph_schema(db)
+    conn = sqlite3.connect(db)
+    conn.executemany("INSERT INTO nodes (node_id, title, path, node_type) VALUES (?,?,?,?)", nodes)
+    conn.executemany("INSERT INTO edges (edge_id, from_node_id, to_node_id, edge_type) VALUES (?,?,?,?)",
+                     [(f"e{i}", *e) for i, e in enumerate(edges)])
+    conn.commit()
+    conn.close()
+    return db
+
+
+_CONTESTED = (
+    # seeds `b` and `a`; `x` is reachable from BOTH: outgoing from `a`,
+    # incoming to `b`. Canonical: frontier in node_id order, so `a` wins.
+    [("a", "A", "wiki/a.md", "note"), ("b", "B", "wiki/b.md", "note"),
+     ("x", "X", "wiki/x.md", "decision")] +
+    [(f"m{i:02d}", f"M{i:02d}", f"wiki/m{i:02d}.md", "claim") for i in range(12)],
+    [("x", "b", "derived_from"), ("a", "x", "mentions")] +
+    [("ab"[i % 2], f"m{i:02d}", "mentions") for i in range(12)],
+)
+
+
+def test_expansion_is_identical_in_every_process(tmp_path):
+    """Run it under ten hash seeds; one answer. Measured before the fix: the
+    hub node at depth 2 moved a line between two seeds (design §4.6)."""
+    import json
+    import subprocess
+    import sys
+    db = _graph(tmp_path, *_CONTESTED)
+    code = ("import json,sys; from scripts.graph_context import expand_graph_context as e; "
+            f"print(json.dumps(e(['wiki/b.md','wiki/a.md'], depth=2, db_path={db!r})))")
+    outputs = set()
+    for seed in range(10):
+        env = {**__import__("os").environ, "PYTHONHASHSEED": str(seed), "PYTHONPATH": "."}
+        out = subprocess.run([sys.executable, "-c", code], env=env,
+                             capture_output=True, text=True, check=True).stdout
+        outputs.add(out)
+    assert len(outputs) == 1, f"{len(outputs)} different expansions across 10 hash seeds"
+    x = next(i for i in json.loads(outputs.pop()) if i["path"] == "wiki/x.md")
+    assert x["relation"] == "outgoing:mentions" and x["source_id"] == "a", x
+
+
+def test_equal_titles_are_ordered_by_path_not_by_discovery(tmp_path):
+    """Rust breaks a (depth, type, title) tie on `path`. Python left it to the
+    order SQLite happened to return edges in."""
+    db = _graph(tmp_path,
+                [("a", "A", "wiki/a.md", "note"),
+                 ("n1", "Same", "wiki/z.md", "claim"), ("n9", "Same", "wiki/b.md", "claim")],
+                [("a", "n1", "mentions"), ("a", "n9", "mentions")])
+
+    items = expand_graph_context(["wiki/a.md"], depth=1, db_path=db)
+
+    assert [i["path"] for i in items] == ["wiki/b.md", "wiki/z.md"]
+
+
+def test_a_node_without_a_title_does_not_crash_the_sort(tmp_path):
+    """`sort(key=(depth, rank, title))` raises TypeError comparing None with a
+    str. Rust orders a missing title FIRST (Option: None < Some)."""
+    db = _graph(tmp_path,
+                [("a", "A", "wiki/a.md", "note"),
+                 ("n1", "Titled", "wiki/t.md", "claim"), ("n2", None, "wiki/u.md", "claim")],
+                [("a", "n1", "mentions"), ("a", "n2", "mentions")])
+
+    items = expand_graph_context(["wiki/a.md"], depth=1, db_path=db)
+
+    assert [i["path"] for i in items] == ["wiki/u.md", "wiki/t.md"]
