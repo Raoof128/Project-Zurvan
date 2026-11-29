@@ -89,3 +89,49 @@ def scan_staged(boundary_root, repo=None, baseline=None):
             if verdict.blocked:
                 blocked.append((path, change, verdict))
     return blocked
+
+
+class AuditResult:
+    """What `audit_tracked` found. `unreadable` is reported, never dropped:
+    a tracked file the audit could not read was not audited."""
+
+    __slots__ = ("blocked", "unreadable", "n_tracked")
+
+    def __init__(self, blocked, unreadable, n_tracked):
+        self.blocked, self.unreadable, self.n_tracked = blocked, unreadable, n_tracked
+
+
+def tracked_paths(repo):
+    """Every tracked path, exactly. `-z` because a path may contain whitespace:
+    the CLI used to `.split()` plain output, so a path with a space came back as
+    fragments that failed to open and were silently skipped."""
+    raw = _git(repo, "ls-files", "-z")
+    return [p.decode("utf-8", "surrogateescape") for p in raw.split(b"\0") if p]
+
+
+def audit_tracked(boundary_root, repo) -> AuditResult:
+    """Re-scan every tracked file against ONE frozen view of the store.
+
+    One `batch_scan`, not a ScanSession per file: per-file sessions re-opened,
+    re-validated and re-loaded the registry for each of 669 files, and a rebuild
+    landing mid-audit would have judged early and late files against different
+    registries — an audit that is not of one thing.
+
+    Unlike the commit gate this has no sink baseline: material already in a
+    public file IS reported, so a frozen artifact that predates a protection
+    rule stays visible here rather than being exempted.
+    """
+    from scripts.boundary.session import batch_scan
+    repo = Path(repo)
+    paths = tracked_paths(repo)
+    items, unreadable = [], []
+    for rel in paths:
+        try:
+            data = (repo / rel).read_bytes()
+        except OSError:
+            unreadable.append(rel)
+            continue
+        items.append((rel, data, sinks_for(rel)))
+    verdicts = batch_scan(boundary_root, items)
+    blocked = [rel for rel, v in verdicts if v.blocked]
+    return AuditResult(blocked=blocked, unreadable=unreadable, n_tracked=len(paths))

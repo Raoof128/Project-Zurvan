@@ -999,18 +999,13 @@ def _main():
                              reason=args.reason)
             print(f"released {rid[:12]} for {', '.join(args.sink)}")
         elif act == "audit":
-            import subprocess as _sp
-            tracked = _sp.run(["git", "ls-files"], capture_output=True, text=True).stdout.split()
-            bad = 0
-            for f in tracked:
-                try:
-                    data = open(f, "rb").read()
-                except OSError:
-                    continue
-                if _b.scan_blob(root, f, data, sink=_gs.sinks_for(f)).blocked:
-                    bad += 1
-                    print(f"  BLOCKED {f}")
-            print(f"audit: {bad} of {len(tracked)} tracked files blocked")
+            res = _gs.audit_tracked(root, Path.cwd())
+            for f in res.blocked:
+                print(f"  BLOCKED {f}")
+            for f in res.unreadable:
+                print(f"  UNREADABLE {f} (tracked, but could not be read: not audited)")
+            print(f"audit: {len(res.blocked)} of {res.n_tracked} tracked files blocked"
+                  + (f", {len(res.unreadable)} unreadable" if res.unreadable else ""))
         else:
             boundary_parser.print_help()
 
