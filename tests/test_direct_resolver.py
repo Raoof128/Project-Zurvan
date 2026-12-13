@@ -140,3 +140,8 @@ def test_page_list_sees_new_file(view, store):
 def test_view_paths(store):
     v = view_for_snapshot(store, "a")
     assert isinstance(v, StoreView) and v.index_path == store / "search.sqlite" and v.project == "a"
+
+
+def test_any_noncurrent_key_status_is_reported(ctx, view):
+    res = resolve(ctx, view, _r("clm_1111111111111111 and clm_0123456789abcdef"))
+    assert res.status == "hit" and res.claim_status == "superseded" and len(res.pages) == 2

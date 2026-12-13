@@ -160,7 +160,9 @@ def resolve(ctx, view: StoreView, r) -> Resolution:
         pages, dropped = _allowed(view, tuple(dict.fromkeys(p for p, _ in found)))
         # Re-read the status from the page itself: the cached map is stamped by directory
         # mtimes, and an in-place rewrite (superseded, retracted) does not move them.
-        status = (_front(Path(view.root) / pages[0]).get("status") or None) if pages else None
+        statuses = [_front(Path(view.root) / p).get("status") or None for p in pages]
+        from scripts.claim_visibility import NONCURRENT
+        status = next((s for s in statuses if s in NONCURRENT), statuses[0] if statuses else None)
         return Resolution("hit" if pages else "miss", pages, dropped, status)
 
     if r.query_class == "exact_identifier" and r.key_kind == "decision":

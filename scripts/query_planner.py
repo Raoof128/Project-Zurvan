@@ -132,6 +132,7 @@ def plan_search(ctx, query: str, *, view, limit: int = 10, intent: str | None = 
         if len(merged) >= limit:
             break
 
+    reason = None
     # A miss is authoritative only for a key the store would hold in full: a claim or
     # decision id, or a full sha256. A partial or 40-hex (git) hash is not (Z3a-2).
     authoritative = r.query_class == "exact_identifier" or (
@@ -142,9 +143,12 @@ def plan_search(ctx, query: str, *, view, limit: int = 10, intent: str | None = 
         status = "not_current"
     elif degraded:
         status = "degraded"
+    elif t0_pages and not tier0:
+        status, reason = "degraded", "a resolved page is not in the index (stale index: rebuild)"
     else:
         status = "ok"
     return PlanResult(status, merged, r, res, ROUTED_POLICY, _own(timings),
+                      reason=reason,
                       claim_status=res.claim_status)
 
 

@@ -164,3 +164,18 @@ def test_missing_index_raises_lane_unavailable(tmp_path):
         phrase_literal_hits(str(tmp_path / "none.sqlite"), "search_hybrid")
     with pytest.raises(LaneUnavailable):
         page_chunks(str(tmp_path / "none.sqlite"), "wiki/a.md", 5)
+
+
+def test_page_map_keeps_two_generations(idx, tmp_path, monkeypatch):
+    import shutil
+    from scripts import exact_lane
+    other = tmp_path / "other.sqlite"
+    shutil.copy(idx, other)
+    exact_lane._PAGE_ROWS.clear()
+    calls = []
+    real = exact_lane._scan_page_rows
+    monkeypatch.setattr(exact_lane, "_scan_page_rows", lambda p: calls.append(str(p)) or real(p))
+    for _ in range(3):
+        page_chunks(idx, "wiki/notes/code.md", 5)
+        page_chunks(str(other), "wiki/notes/code.md", 5)
+    assert len(calls) == 2

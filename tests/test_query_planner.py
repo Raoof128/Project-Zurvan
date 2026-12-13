@@ -233,3 +233,20 @@ def test_missing_index_is_degraded_not_ok(ctx, tmp_path):
     (root / "wiki" / "claims" / "claim-0a1b2c3d.md").write_text(_claim_page("asserted"), encoding="utf-8")
     r = plan_search(ctx, CLAIM, view=view_for_snapshot(root, "a"), hybrid_fn=lambda q, n: [])
     assert r.status == "degraded"
+
+
+# ---- deferred-minor fixes (no ranking or routing change) -----------------------------------------
+
+def test_missing_read_capability_refused(view):
+    ctx = RequestContext("t", frozenset(), frozenset({"a"}))
+    with pytest.raises(ScopeError) as e:
+        plan_search(ctx, "plain words", view=view, hybrid_fn=lambda q, n: [])
+    assert e.value.code == "MISSING_CAPABILITY"
+
+
+def test_resolved_page_absent_from_index_is_degraded(ctx, tmp_path):
+    root = _fresh_store(tmp_path, {"wiki/notes/n.md": "# N\n\nprose\n"})
+    (root / "wiki/claims").mkdir(parents=True)
+    (root / "wiki/claims/claim-0a1b2c3d.md").write_text(_claim_page("asserted"), encoding="utf-8")
+    r = plan_search(ctx, CLAIM, view=view_for_snapshot(root, "a"), hybrid_fn=lambda q, n: [])
+    assert r.status == "degraded" and "not in the index" in (r.reason or "")

@@ -66,6 +66,8 @@ class RequestContext:
 
 
 def check_scope(ctx: RequestContext) -> None:
+    if "READ" not in ctx.capabilities:
+        raise ScopeError("MISSING_CAPABILITY", "retrieval needs READ")
     if ctx.allowed_vaults != DEFAULT_VAULTS or not ctx.allowed_privacy_classes <= DEFAULT_PRIVACY:
         raise ScopeError("UNSUPPORTED_SCOPE",
                          "only the default vault and the private class exist until the registry carries them")

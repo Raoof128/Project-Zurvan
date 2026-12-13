@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import threading
 from urllib.parse import quote
 
 from scripts.direct_resolver import page_list
@@ -101,6 +102,8 @@ def path_hits(view, literal) -> tuple:
 # generation (file identity) and reused; a published index is never modified in
 # place, so a new generation always has a new identity.
 _PAGE_ROWS: dict = {}
+_PAGE_ROWS_KEEP = 2  # baseline and candidate snapshots, or live + one snapshot
+_PAGE_ROWS_LOCK = threading.Lock()
 
 
 def _identity(index_path):
@@ -121,10 +124,13 @@ def _scan_page_rows(index_path) -> dict:
 
 def _page_rows(index_path) -> dict:
     key = _identity(index_path)
-    hit = _PAGE_ROWS.get(key)
-    if hit is None:
-        _PAGE_ROWS.clear()
-        hit = _PAGE_ROWS[key] = _scan_page_rows(index_path)
+    with _PAGE_ROWS_LOCK:
+        hit = _PAGE_ROWS.pop(key, None)
+        if hit is None:
+            hit = _scan_page_rows(index_path)
+        _PAGE_ROWS[key] = hit  # most recent last
+        while len(_PAGE_ROWS) > _PAGE_ROWS_KEEP:
+            _PAGE_ROWS.pop(next(iter(_PAGE_ROWS)))
     return hit
 
 
