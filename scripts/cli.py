@@ -419,6 +419,10 @@ def _main():
     search_parser.add_argument("--explain", action="store_true", help="Print per-stage timings")
     search_parser.add_argument("--json", action="store_true", dest="as_json",
                                help="Emit machine-parseable JSON (compact snippets) instead of text")
+    search_parser.add_argument("--plan", action="store_true",
+                               help="Z3a: route the query through the planner (resolver, exact lane, hybrid fill)")
+    search_parser.add_argument("--intent", default=None,
+                               help="Z3a planner intent (with --plan); unsupported intents say so")
 
     # zurvan context
     context_parser = subparsers.add_parser("context", help="Export context bundle")
@@ -488,6 +492,11 @@ def _main():
     eval_validate_parser.add_argument("--gold", default=None)  # resolved by scripts.instruments
 
     # zurvan eval z1b  (sealed evaluation, Z1b; every refusal prints a CODE and exits 2)
+    eval_planner_parser = eval_sub.add_parser("planner", help="Z3a: DEV per-stratum baseline vs planner on one snapshot")
+    eval_planner_parser.add_argument("--snapshot", required=True, help="coherent measurement snapshot directory")
+    eval_planner_parser.add_argument("--dev", default=None, help="DEV jsonl (default: the registered DEV set)")
+    eval_planner_parser.add_argument("--out", default=None, help="write the report here (0600)")
+    eval_planner_parser.add_argument("--project", default=None, help="the snapshot's project (default: home)")
     eval_z1b_parser = eval_sub.add_parser("z1b", help="Sealed evaluation client (Z1b)")
     z1b_sub = eval_z1b_parser.add_subparsers(dest="z1b_action", required=True)
     z1b_sub.add_parser("status", help="Broker status (warns BROKER_STALE)")
@@ -1074,6 +1083,8 @@ def _main():
         except QuestionError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             sys.exit(2)
+    elif args.command == "search" and getattr(args, "plan", False):
+        _search_plan_cli(args)
     elif args.command == "search":
         try:
             search_memory(
@@ -1172,6 +1183,13 @@ def _main():
             sys.exit(2)
         print(json.dumps(out, indent=2))
         sys.exit(0 if out["equal"] and out["coherence"].get("status") == VERIFIED else 1)
+    elif args.command == "eval" and args.action == "planner":
+        import json
+        from scripts import eval_planner
+        report = eval_planner.main(args.snapshot, dev=args.dev, out=args.out, project=args.project)
+        print(json.dumps({k: report[k] for k in ("baseline", "candidate", "routing", "misroutes",
+                                                 "identity_violations", "not_found", "latency_ms", "snapshot")},
+                         indent=2, sort_keys=True))
     elif args.command == "eval" and args.action == "z1b":
         from scripts.z1b_client import client_cli_main
         sys.exit(client_cli_main(args))
@@ -1345,6 +1363,43 @@ def _main():
             knowledge_parser.print_help()
     else:
         parser.print_help()
+
+def _search_plan_cli(args):
+    """`zurvan search --plan`: one planned query against the home store."""
+    import json
+    from scripts.context_export import _compact_result as _compact
+    from scripts.direct_resolver import view_for_store
+    from scripts.query_planner import plan_search
+    from scripts.request_context import ScopeError, for_home, home_project, open_store
+    ctx = for_home("cli")
+    try:
+        handle = open_store(ctx, home_project())
+        pr = plan_search(ctx, args.query, view=view_for_store(handle), intent=args.intent,
+                         hide_root=handle.root)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        sys.exit(2)
+    except ScopeError as exc:
+        print(exc.code, file=sys.stderr)
+        sys.exit(2)
+    route = pr.route
+    if args.as_json:
+        print(json.dumps({
+            "status": pr.status,
+            "route": {"query_class": route.query_class if route else None,
+                      "rules_fired": list(route.rules_fired) if route else []},
+            "policy_id": pr.policy_id,
+            "reason": pr.reason,
+            "results": [dict(_compact(c), tier=c.get("tier", "T2")) for c in pr.results],
+        }, indent=2))
+        return
+    print(f"status: {pr.status} | class: {route.query_class if route else '-'} | policy: {pr.policy_id}")
+    if pr.reason:
+        print(f"reason: {pr.reason}")
+    for i, c in enumerate(pr.results, 1):
+        print(f"{i}. [{c.get('tier', 'T2')}] {c['source_path']} | Score: {c.get('hybrid_score', 'N/A')} "
+              f"| Snippet: {(c.get('text') or '')[:100]}...")
+
 
 def main():
     """One CLI invocation is one logical operation.
