@@ -22,6 +22,7 @@ ALLOWED_EVENT_TYPES = {
     "retrieval.query",
     "retrieval.result",
     "retrieval.fusion",
+    "retrieval.plan",
     "context.assembled",
     "graph_context",
     "tool_call",
