@@ -176,6 +176,7 @@ REVIEWED = {
     "knowledge_reconcile.py": "reads a crashed mutation's planned claim pages",
     "agent_workflow.py": "reads pages for the recall digest",
     "claim_federation.py": "reads pages for federation discovery",
+    "direct_resolver.py": "Z3a resolver reads claim-page front matter only (read-only open)",
     "build_snapshot.py": "snapshot component names, no page I/O",
     "measurement_snapshot.py": "snapshot component names, no page I/O",
     "knowledge_scope.py": "scope definition, no page I/O",
