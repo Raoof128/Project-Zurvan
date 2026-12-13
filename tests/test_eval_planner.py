@@ -73,3 +73,12 @@ def test_latency_grouped_by_class(fake_dev):
     assert set(out["latency_ms"]) == {"semantic", "exact_identifier", "code"}
     for v in out["latency_ms"].values():
         assert set(v) == {"planner_own", "t2"} and set(v["planner_own"]) == {"p50", "p95", "n"}
+
+
+def test_out_file_is_0600_even_if_it_existed(fake_dev, tmp_path):
+    import os
+    out = tmp_path / "r.json"
+    out.write_text("{}", encoding="utf-8")
+    os.chmod(out, 0o644)
+    eval_planner.main(fake_dev, dev="dev.jsonl", out=str(out), project="p")
+    assert (os.stat(out).st_mode & 0o777) == 0o600

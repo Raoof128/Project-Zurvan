@@ -329,6 +329,7 @@ def _write_retrieval_trace(
     trace_id: str | None = None,
     trace_mode: str = "summary",
     timings: Dict[str, float] | None = None,
+    extra_events: List[tuple] | None = None,
 ) -> str:
     if trace_mode not in ("summary", "full", "protected_eval"):
         raise ValueError(f"unknown trace_mode: {trace_mode!r}")
@@ -377,6 +378,11 @@ def _write_retrieval_trace(
                      "nodes": [_graph_trace_payload(n) if full else
                                {k: v for k, v in _graph_trace_payload(n).items() if k != "title"}
                                for n in nodes]}))
+
+    for event_type, payload in (extra_events or []) if not protected else []:
+        events.append(TraceEvent(event_id=f"evt-{next_event_number:03d}", event_type=event_type,
+                                 timestamp=utc_now(), actor="zurvan", payload=payload))
+        next_event_number += 1
 
     record = TraceRecord(
         trace_id=final_trace_id,

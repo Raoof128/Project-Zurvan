@@ -129,3 +129,38 @@ def test_page_rows_map_is_built_once_per_index(idx, monkeypatch):
     assert page_chunks(idx, "wiki/notes/code.md", limit=5)
     assert page_chunks(idx, "wiki/notes/multi.md", limit=50) == first
     assert len(calls) == 1
+
+
+def test_path_hits_respects_allow_list(tmp_path):
+    root = tmp_path / "s"
+    for rel in ("wiki/traces/t.md", "docs/evaluation/retrieval/r.md", "wiki/notes/t.md"):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text("# x\n", encoding="utf-8")
+    v = view_for_snapshot(root, "a")
+    assert path_hits(v, "wiki/traces/t.md") == ((), ())
+    assert path_hits(v, "docs/evaluation/retrieval/r.md") == ((), ())
+    assert path_hits(v, "t.md") == (("wiki/notes/t.md",), ())
+
+
+def test_page_chunks_rejects_rows_of_another_page(idx, monkeypatch):
+    from scripts import exact_lane
+    other = page_chunks(idx, "wiki/notes/code.md", limit=5)
+    rowmap = exact_lane._page_rows(idx)
+    monkeypatch.setattr(exact_lane, "_page_rows", lambda p: {"wiki/notes/flag.md": rowmap["wiki/notes/code.md"]})
+    assert other and page_chunks(idx, "wiki/notes/flag.md", limit=5) == []
+
+
+def test_index_path_with_uri_characters(idx, tmp_path):
+    import shutil
+    d = tmp_path / "a#b?c%d"
+    d.mkdir()
+    shutil.copy(idx, d / "search.sqlite")
+    assert phrase_literal_hits(str(d / "search.sqlite"), "SUITE_RENEWAL_REQUIRED")
+
+
+def test_missing_index_raises_lane_unavailable(tmp_path):
+    from scripts.exact_lane import LaneUnavailable
+    with pytest.raises(LaneUnavailable):
+        phrase_literal_hits(str(tmp_path / "none.sqlite"), "search_hybrid")
+    with pytest.raises(LaneUnavailable):
+        page_chunks(str(tmp_path / "none.sqlite"), "wiki/a.md", 5)

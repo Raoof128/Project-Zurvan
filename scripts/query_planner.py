@@ -7,13 +7,15 @@ tier order. Scope is checked before anything is routed or opened.
 """
 from __future__ import annotations
 
+import sqlite3
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from scripts.direct_resolver import Resolution, resolve
 from scripts.embed import EmbeddingSpaceMismatch, EmbeddingUnavailable
-from scripts.exact_lane import page_chunks, path_hits, phrase_literal_hits
+from scripts.claim_visibility import NONCURRENT, page_is_hidden
+from scripts.exact_lane import LaneUnavailable, page_chunks, path_hits, phrase_literal_hits
 from scripts.query_router import Route, route
 from scripts.request_context import ScopeError, check_scope
 
@@ -41,6 +43,7 @@ class PlanResult:
     policy_id: str
     timings: dict
     reason: str | None = None
+    claim_status: str | None = None
 
 
 def _ms(start: float) -> float:
@@ -95,19 +98,28 @@ def plan_search(ctx, query: str, *, view, limit: int = 10, intent: str | None = 
         p0, p1 = path_hits(view, r.literal)
         t0_pages += [p for p in p0 if p not in t0_pages]
         t1_pages = list(p1)
-    tier0 = [c for p in t0_pages for c in page_chunks(view.index_path, p, limit)]
+    degraded = False
+    try:
+        tier0 = _interleave([page_chunks(view.index_path, p, limit) for p in t0_pages])
+    except LaneUnavailable:
+        tier0, degraded = [], True
     timings["resolve"] = _ms(t)
 
     t = time.perf_counter()
-    tier1 = [c for p in t1_pages for c in page_chunks(view.index_path, p, 1)]
-    tier1 += phrase_literal_hits(view.index_path, r.literal)
+    try:
+        tier1 = [c for p in t1_pages for c in page_chunks(view.index_path, p, 1)]
+        tier1 += phrase_literal_hits(view.index_path, r.literal)
+    except LaneUnavailable:
+        tier1, degraded = [], True
+    # T1 is a search lane: a page that is no longer current knowledge is hidden, as the
+    # hybrid lane hides it. T0 answers an explicit key and keeps it, with its status.
+    tier1 = [c for c in tier1 if not page_is_hidden(view.root, c.get("source_path") or "")]
     timings["t1"] = _ms(t)
 
     t = time.perf_counter()
-    degraded = False
     try:
         tier2 = list(hybrid_fn(query, limit) or [])
-    except (EmbeddingUnavailable, EmbeddingSpaceMismatch):
+    except (EmbeddingUnavailable, EmbeddingSpaceMismatch, sqlite3.Error, OSError):
         tier2, degraded = [], True
     timings["t2"] = _ms(t)
 
@@ -120,14 +132,29 @@ def plan_search(ctx, query: str, *, view, limit: int = 10, intent: str | None = 
         if len(merged) >= limit:
             break
 
-    is_key = r.query_class in ("exact_identifier", "hash")
-    if is_key and res.status == "miss":
+    # A miss is authoritative only for a key the store would hold in full: a claim or
+    # decision id, or a full sha256. A partial or 40-hex (git) hash is not (Z3a-2).
+    authoritative = r.query_class == "exact_identifier" or (
+        r.query_class == "hash" and any(len(k) == 64 for k in r.keys))
+    if authoritative and res.status == "miss":
         status = "not_found"
+    elif res.claim_status in NONCURRENT:
+        status = "not_current"
     elif degraded:
         status = "degraded"
     else:
         status = "ok"
-    return PlanResult(status, merged, r, res, ROUTED_POLICY, _own(timings))
+    return PlanResult(status, merged, r, res, ROUTED_POLICY, _own(timings),
+                      claim_status=res.claim_status)
+
+
+def _interleave(lists) -> list:
+    """Round-robin across resolved pages, so one long page cannot hide the others."""
+    out, i = [], 0
+    while any(i < len(x) for x in lists):
+        out.extend(x[i] for x in lists if i < len(x))
+        i += 1
+    return out
 
 
 def _own(timings: dict) -> dict:
@@ -155,6 +182,7 @@ def plan_event(result: PlanResult, ctx) -> dict:
         "status": result.status,
         "scope_digest": ctx.digest(),
         "policy_id": result.policy_id,
+        "claim_status": result.claim_status,
         "timings": result.timings,
         "result_tiers": tiers,
     }

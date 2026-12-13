@@ -148,3 +148,88 @@ def test_plan_event_has_no_query_text(ctx, view):
 def test_plan_event_type_is_allowed():
     from scripts.trace_schema import ALLOWED_EVENT_TYPES
     assert "retrieval.plan" in ALLOWED_EVENT_TYPES
+
+
+# ---- final-review fix pass (2026-12-13) ----------------------------------------------------------
+
+def _fresh_store(tmp_path, pages):
+    root = tmp_path / "s"
+    for rel, text in pages.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+    saved = {k: os.environ.get(k) for k in ("ZURVAN_EMBED_PROVIDER", "ZURVAN_EMBED_MODEL")}
+    os.environ["ZURVAN_EMBED_PROVIDER"], os.environ["ZURVAN_EMBED_MODEL"] = "mock", "mock_model"
+    try:
+        rebuild_search_index(str(root / "search.sqlite"), root=root)
+    finally:
+        for k, v in saved.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+    return root
+
+
+def _claim_page(status):
+    return (f'---\ntype: "claim"\nauthority: "structured"\nclaim_id: "{CLAIM}"\nstatus: "{status}"\n---\n\n'
+            "# Claim\nThe refuses_run_marker broker refuses a run once the budget is spent.\n")
+
+
+def test_superseded_claim_is_reported_not_current(ctx, tmp_path):
+    root = _fresh_store(tmp_path, {"wiki/claims/claim-0a1b2c3d.md": _claim_page("asserted")})
+    (root / "wiki/claims/claim-0a1b2c3d.md").write_text(_claim_page("superseded"), encoding="utf-8")
+    r = plan_search(ctx, CLAIM, view=view_for_snapshot(root, "a"), hybrid_fn=lambda q, n: [])
+    assert r.status == "not_current" and r.claim_status == "superseded"
+    assert r.results and r.results[0]["tier"] == "T0"
+
+
+def test_t1_drops_hidden_claim_pages(ctx, tmp_path):
+    root = _fresh_store(tmp_path, {"wiki/claims/claim-0a1b2c3d.md": _claim_page("asserted"),
+                                   "wiki/notes/n.md": "# N\n\nAlso refuses_run_marker here.\n"})
+    (root / "wiki/claims/claim-0a1b2c3d.md").write_text(_claim_page("retracted"), encoding="utf-8")
+    r = plan_search(ctx, "refuses_run_marker", view=view_for_snapshot(root, "a"), hybrid_fn=lambda q, n: [])
+    assert [c["source_path"] for c in r.results] == ["wiki/notes/n.md"]
+
+
+def test_semantic_default_matches_search_hybrid(ctx, view, monkeypatch):
+    from scripts.hybrid_search import search_hybrid
+    monkeypatch.setenv("ZURVAN_EMBED_PROVIDER", "mock")
+    monkeypatch.setenv("ZURVAN_EMBED_MODEL", "mock_model")
+    q = "prose about ranking and memory"
+    direct = search_hybrid(q, limit=10, db_path=str(view.index_path))
+    assert direct and plan_search(ctx, q, view=view).results == direct
+
+
+def test_t0_interleaves_ambiguous_pages(ctx, tmp_path):
+    body = "\n\n".join(f"## Part {i}\n\nSection {i} text." for i in range(8))
+    root = _fresh_store(tmp_path, {
+        "wiki/sources/s1.md": "---\nhash: 9d8119228fc3" + "1" * 52 + "\n---\n\n# S1\n\n" + body + "\n",
+        "wiki/sources/s2.md": "---\nhash: 9d8119228fc3" + "2" * 52 + "\n---\n\n# S2\n\n" + body + "\n",
+    })
+    r = plan_search(ctx, "9d8119228fc3", view=view_for_snapshot(root, "a"), limit=4, hybrid_fn=lambda q, n: [])
+    assert {c["source_path"] for c in r.results} == {"wiki/sources/s1.md", "wiki/sources/s2.md"}
+
+
+def test_partial_hash_miss_is_not_authoritative(ctx, view):
+    r = plan_search(ctx, "ab12cd34ef56" + "0" * 28, view=view, hybrid_fn=lambda q, n: [chunk("c9")])
+    assert r.route.query_class == "hash" and r.status == "ok"
+
+
+def test_full_hash_miss_is_not_found(ctx, view):
+    r = plan_search(ctx, "a1" * 32, view=view, hybrid_fn=lambda q, n: [])
+    assert r.status == "not_found"
+
+
+def test_t2_sqlite_error_is_degraded(ctx, view):
+    import sqlite3
+
+    def boom(q, n):
+        raise sqlite3.OperationalError("disk I/O error")
+    r = plan_search(ctx, CLAIM, view=view, hybrid_fn=boom)
+    assert r.status == "degraded" and r.results
+
+
+def test_missing_index_is_degraded_not_ok(ctx, tmp_path):
+    root = tmp_path / "noidx"
+    (root / "wiki" / "claims").mkdir(parents=True)
+    (root / "wiki" / "claims" / "claim-0a1b2c3d.md").write_text(_claim_page("asserted"), encoding="utf-8")
+    r = plan_search(ctx, CLAIM, view=view_for_snapshot(root, "a"), hybrid_fn=lambda q, n: [])
+    assert r.status == "degraded"

@@ -1369,8 +1369,11 @@ def _search_plan_cli(args):
     import json
     from scripts.context_export import _compact_result as _compact
     from scripts.direct_resolver import view_for_store
-    from scripts.query_planner import plan_search
+    from scripts.query_planner import plan_event, plan_search
     from scripts.request_context import ScopeError, for_home, home_project, open_store
+    if getattr(args, "save", False):
+        print("--save is not supported with --plan", file=sys.stderr)
+        sys.exit(2)
     ctx = for_home("cli")
     try:
         handle = open_store(ctx, home_project())
@@ -1383,22 +1386,43 @@ def _search_plan_cli(args):
         print(exc.code, file=sys.stderr)
         sys.exit(2)
     route = pr.route
+    trace_path = None
+    if getattr(args, "trace", False) or getattr(args, "trace_mode", None):
+        from scripts.context_export import _write_retrieval_trace
+        trace_path = _write_retrieval_trace(
+            command="search", query=args.query, mode="plan", limit=10, results=pr.results,
+            trace_id=getattr(args, "trace_id", None), trace_mode=getattr(args, "trace_mode", None) or "summary",
+            timings=pr.timings, extra_events=[("retrieval.plan", plan_event(pr, ctx))])
     if args.as_json:
-        print(json.dumps({
+        doc = {
             "status": pr.status,
             "route": {"query_class": route.query_class if route else None,
                       "rules_fired": list(route.rules_fired) if route else []},
             "policy_id": pr.policy_id,
             "reason": pr.reason,
+            "claim_status": pr.claim_status,
             "results": [dict(_compact(c), tier=c.get("tier", "T2")) for c in pr.results],
-        }, indent=2))
+        }
+        if trace_path:
+            doc["trace_path"] = trace_path
+        if getattr(args, "explain", False):
+            doc["timings_ms"] = pr.timings
+        print(json.dumps(doc, indent=2))
         return
     print(f"status: {pr.status} | class: {route.query_class if route else '-'} | policy: {pr.policy_id}")
+    if pr.claim_status:
+        print(f"claim status: {pr.claim_status}")
     if pr.reason:
         print(f"reason: {pr.reason}")
     for i, c in enumerate(pr.results, 1):
         print(f"{i}. [{c.get('tier', 'T2')}] {c['source_path']} | Score: {c.get('hybrid_score', 'N/A')} "
               f"| Snippet: {(c.get('text') or '')[:100]}...")
+    if getattr(args, "explain", False):
+        print("\nStage timings (ms):")
+        for name, value in pr.timings.items():
+            print(f"  {name:<12} {value:>10.3f}")
+    if trace_path:
+        print(f"Trace written: {trace_path}")
 
 
 def main():

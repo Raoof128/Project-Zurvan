@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass
 
 _EXT = "md|py|rs|json|jsonl|toml|yaml|yml|txt|sh|sql|js|ts|tsx|jsx|swift|html|css|csv"
-_TOP = "wiki|docs|scripts|tests|rust|eval|data|raw|src"
+_TOP = "wiki|docs|scripts|tests|rust|eval"
 
 _CLAIM = re.compile(r"\b(?:clm_[0-9a-f]{16}|claim-[0-9a-f]{8})\b")
 _TRACE = re.compile(r"\btrace-\d{8}T\d{6}Z-[\w.-]+")
@@ -21,15 +21,20 @@ _TOP_DIR = re.compile(rf"^(?:{_TOP})/")
 _QUOTED = re.compile(r'"([^"]{1,500})"|`([^`]{1,500})`')
 _ERR_WORD = re.compile(r"\b[A-Z]\w*(?:Error|Exception)\b")
 _ERR_CAPS = re.compile(r"\b[A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+\b")
-_ERR_OTHER = re.compile(r"\bTraceback\b|\berror:|\bfailed\b|\bexit code \d+", re.I)
-_CODE = [
+_ERR_OTHER = re.compile(r"\bTraceback\b|\berror:|\bexit code \d+", re.I)
+# Strong code signals route at any query length; a camelCase/PascalCase word alone
+# routes only in a short query (Z3a-2: brand names in prose were misrouted).
+_CODE_STRONG = [
     re.compile(r"(?<!\S)--[a-z][\w-]*"),
-    re.compile(r"\b\w+(?:\.\w+)+\("),
+    re.compile(r"\b\w+(?:\.\w+){1,8}\("),
     re.compile(r"\b\w+::\w+"),
     re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b"),
+]
+_CODE_CASE = [
     re.compile(r"\b[a-z]+[A-Z][A-Za-z0-9]*\b"),
     re.compile(r"\b[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*\b"),
 ]
+CASE_ONLY_MAX_WORDS = 5
 _SLUG = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)+$")
 
 
@@ -52,8 +57,14 @@ def _path_token(query: str) -> str | None:
         if not tok:
             continue
         if _HAS_EXT.search(tok) and not tok.startswith("."):
+            if "/" not in tok and tok.lower().endswith(".js") and tok[:1].isupper():
+                continue  # Node.js, Vue.js: product names, not files (Z3a-2)
             return tok
-        if "/" in tok and (_TOP_DIR.match(tok) or tok.count("/") >= 2):
+        if "/" in tok and _TOP_DIR.match(tok):
+            return tok
+        segs = tok.split("/")
+        if (tok.count("/") >= 2 and ("." in tok or "_" in tok)
+                and not any(s.isdigit() for s in segs if s)):
             return tok
     return None
 
@@ -85,7 +96,9 @@ def route(query: str, decision_exists=lambda slug: False) -> Route:
     err_lit = _first([_ERR_WORD, _ERR_CAPS], q)
     if err_lit or _ERR_OTHER.search(q):
         fired.append("error_shape"); found["error_shape"] = err_lit
-    code = _first(_CODE, q)
+    code = _first(_CODE_STRONG, q)
+    if not code and len(q.split()) <= CASE_ONLY_MAX_WORDS:
+        code = _first(_CODE_CASE, q)
     if code:
         fired.append("code_shape"); found["code_shape"] = code
     stripped = q.strip()
@@ -105,7 +118,7 @@ def route(query: str, decision_exists=lambda slug: False) -> Route:
         span = found["quoted"]
         is_err = bool(_ERR_WORD.search(span) or _ERR_CAPS.search(span) or _ERR_OTHER.search(span))
         return Route("error_string" if is_err else "literal", None, (), span, fired)
-    if "error_shape" in found:
+    if "error_shape" in found and (found["error_shape"] or "code_shape" not in found):
         return Route("error_string", None, (), found["error_shape"], fired)
     if "code_shape" in found:
         return Route("code", None, (), found["code_shape"], fired)

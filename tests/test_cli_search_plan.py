@@ -56,3 +56,18 @@ def test_search_plan_text_output(tmp_path):
     root, env = _store(tmp_path)
     p = _run(env, root, "clm_0123456789abcdef")
     assert p.returncode == 0 and "status: ok" in p.stdout and "exact_identifier" in p.stdout
+
+
+def test_search_plan_trace_writes_a_plan_event_without_the_key(tmp_path):
+    root, env = _store(tmp_path)
+    doc = json.loads(_run(env, root, "--json", "--trace", "clm_0123456789abcdef").stdout)
+    trace = json.loads(Path(doc["trace_path"]).read_text(encoding="utf-8"))
+    kinds = [e["event_type"] for e in trace["events"]]
+    assert "retrieval.plan" in kinds
+    assert "clm_0123456789abcdef" not in json.dumps(trace)
+
+
+def test_search_plan_refuses_save(tmp_path):
+    root, env = _store(tmp_path)
+    p = _run(env, root, "--save", "clm_0123456789abcdef")
+    assert p.returncode == 2 and "--save" in p.stderr

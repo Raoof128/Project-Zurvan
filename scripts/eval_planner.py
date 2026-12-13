@@ -151,6 +151,7 @@ def main(snapshot, dev=None, out=None, project=None) -> dict:
         out = Path(out).expanduser()
         out.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.fchmod(fd, 0o600)  # O_CREAT's mode applies only to a new file
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text + "\n")
     return report

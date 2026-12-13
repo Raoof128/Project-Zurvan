@@ -11,15 +11,23 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from urllib.parse import quote
 
 from scripts.direct_resolver import page_list
+from scripts.mcp_security import readable_target
 
 MIN_LITERAL = 3
 T1_PATH_CAP = 10
 
 
+class LaneUnavailable(RuntimeError):
+    """The index a lane needs is missing or unreadable: the planner reports `degraded`."""
+
+
 def _connect(index_path):
-    return sqlite3.connect(f"file:{index_path}?mode=ro", uri=True)
+    if not os.path.isfile(index_path):
+        raise LaneUnavailable("index file is missing")
+    return sqlite3.connect(f"file:{quote(str(index_path))}?mode=ro", uri=True)
 
 
 def _usable(literal) -> bool:
@@ -52,8 +60,12 @@ def phrase_literal_hits(index_path, literal, cap: int = 50, candidates: int = 20
                     rows[cid] = {"chunk_id": cid, "source_path": sp, "heading": head, "text": text}
         finally:
             con.close()
-    except sqlite3.Error:
-        return []
+    except sqlite3.OperationalError as exc:
+        if "syntax error" in str(exc).lower():
+            return []
+        raise LaneUnavailable(str(exc)) from exc
+    except sqlite3.Error as exc:
+        raise LaneUnavailable(str(exc)) from exc
     out = []
     for cid in ids:
         row = rows.get(cid)
@@ -70,7 +82,7 @@ def path_hits(view, literal) -> tuple:
     lit = literal.strip()
     while lit.startswith("./"):
         lit = lit[2:]
-    pages = page_list(view)
+    pages = [p for p in page_list(view) if readable_target(p, root=view.root) is not None]
     order = lambda p: (len(p), p)  # noqa: E731
     if lit in pages:
         return (lit,), ()
@@ -117,6 +129,8 @@ def _page_rows(index_path) -> dict:
 
 
 def page_chunks(index_path, page: str, limit: int) -> list:
+    if not os.path.isfile(index_path):
+        raise LaneUnavailable("index file is missing")
     try:
         rowids = _page_rows(index_path).get(page, [])[:max(int(limit), 0)]
         if not rowids:
@@ -128,6 +142,8 @@ def page_chunks(index_path, page: str, limit: int) -> list:
                 % ",".join("?" * len(rowids)), rowids).fetchall()
         finally:
             con.close()
-    except (sqlite3.Error, OSError):
-        return []
-    return [{"chunk_id": c, "source_path": s, "heading": h, "text": t} for c, s, h, t in rows]
+    except (sqlite3.Error, OSError) as exc:
+        raise LaneUnavailable(str(exc)) from exc
+    # The map is keyed by file identity, the SELECT opens by path: keep only rows that
+    # really belong to the page, so a replaced index can never hand back another page.
+    return [{"chunk_id": c, "source_path": s, "heading": h, "text": t} for c, s, h, t in rows if s == page]

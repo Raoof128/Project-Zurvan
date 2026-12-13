@@ -75,3 +75,32 @@ def test_plain_prose_with_capitalised_words_is_semantic():
 def test_semantic_route_has_no_keys_or_literal():
     r = route("how are claims superseded")
     assert r.keys == () and r.literal is None and r.key_kind is None
+
+
+# ---- Z3a-2 rule revision (declared after the Z3a-1 run, from the final review) -------------------
+
+@pytest.mark.parametrize("q", [
+    "what failed in the Q3 rollout",
+    "how do I set up GitHub Actions deploy keys for the staging server",
+    "what is Node.js",
+    "meeting on 12/13/2026",
+    "client/server/database design",
+    "۱۴۰۳/۰۹/۲۲",
+    "data/science careers",
+])
+def test_prose_is_not_misrouted(q):
+    assert route(q).query_class == "semantic"
+
+
+def test_failed_does_not_shadow_a_code_literal():
+    r = route("search_hybrid failed with a timeout")
+    assert r.query_class == "code" and r.literal == "search_hybrid"
+
+
+@pytest.mark.parametrize("q,cls", [
+    ("wiki/decisions/x.md", "path"), ("scripts/foo_bar.py", "path"), ("docs/a/b", "path"),
+    ("notes.md", "path"), ("app.js", "path"), ("EmbeddingSpaceMismatch", "code"),
+    ("where is EmbeddingSpaceMismatch raised", "code"), ("Traceback in eval_planner", "code"),
+])
+def test_real_shapes_still_route(q, cls):
+    assert route(q).query_class == cls
