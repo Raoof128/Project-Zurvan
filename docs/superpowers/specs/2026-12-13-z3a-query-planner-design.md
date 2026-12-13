@@ -260,3 +260,17 @@ CLI output format for `search --plan`.
 Port router, resolver and planner to Rust; extend `mcp_parity.py` with exact/path/hash/error/code
 cases; switch `zurvan_search` to the planner behind the parity gate; extend the MCP result with
 `status` and route (structured content per MCP 2025-06-18). Then a newly sealed suite for promotion.
+
+## 10. Measurement declarations
+
+- **Z3a-1** (declared by §5.6 before it ran): frozen planner commit `2befb55`, DEV through
+  `eval planner` on snapshot `z3a-dev-20261213T062730120897Z-97156` (ledger revision 4472).
+- **Z3a-2** (declared 13 Dec 2026, before it runs, after the Z3a-1 run had started): the final
+  whole-branch review found a critical defect (non-current claims could return through the
+  routed lanes) and router misroutes of ordinary prose. The fix pass `75c24d8` changes routing
+  (the `failed` signal, camel/Pascal-only code in long queries, product names like `Node.js`,
+  slash prose and dates) and routed ranking (T0 page interleaving, T1 hiding non-current claim
+  pages, partial-hash misses no longer `not_found`). Z3a-2 measures that code with the SAME
+  gates G1–G5, the same DEV file and the same snapshot. Both results are reported; Z3a-2 is the
+  one that describes the code that ships. This uses the one revision §5.6 allows; there is no
+  Z3a-3.
