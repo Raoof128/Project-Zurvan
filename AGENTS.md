@@ -131,7 +131,7 @@ Raouf:
 - **Verification:**
   - All Z3a tests (137) pass.
   - Full suite in the worktree: 4,200 passed, 23 failed. Of those, 21 also fail on the pre-Z3a base in a clean worktree (no `wiki/` and no Boundary store), 1 is the new plan's `plan_integrity` case for the same reason, and 1 (`test_only_renderer_writes_wiki_claims`) was a real regression, fixed.
-  - The full suite on `main` after the merge is recorded below.
+  - Full suite on `main` at `0fe8e53` with the live store: **4264 passed, 8 skipped, 1 error** (59:56). The error is the session-scoped live-index guard in `tests/conftest.py`, reported at the teardown of the last test (`test_z3a_scope_sentinel.py::test_in_scope_results_and_event_carry_no_sentinel`). It is not a suite write: `data/search.sqlite`'s `index_meta` shows a normal rebuild by another session (snapshot `rebuild_search-20261213T084316930506Z-52056`, provider `sentence_transformers`, built from revision 4475, published 19:49 AEDT) after that session's `h_rent` notes (revisions 4472-4475) landed mid-run. That file re-run alone with the other Z3a tests and `test_z2_writers.py`: **153 passed**. `boundary audit`: 5 of 688 blocked (the known frozen files).
   - A mutation check: with the scope check removed, the sentinel test fails 5 of 5.
 - **Follow-ups:**
   1. Error strings: cap T1's share of the slots, or require the literal to be most of the query. Any such change is a new declared measurement (Z3a-3 does not exist; it is the next stage's).
