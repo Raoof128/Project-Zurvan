@@ -179,3 +179,16 @@ def test_page_map_keeps_two_generations(idx, tmp_path, monkeypatch):
         page_chunks(idx, "wiki/notes/code.md", 5)
         page_chunks(str(other), "wiki/notes/code.md", 5)
     assert len(calls) == 2
+
+
+def test_allow_list_is_checked_once_per_page_list_generation(view, monkeypatch):
+    from scripts import direct_resolver
+    direct_resolver._CACHE.clear()
+    calls = []
+    real = direct_resolver.readable_target
+    monkeypatch.setattr(direct_resolver, "readable_target", lambda p, **k: calls.append(p) or real(p, **k))
+    path_hits(view, "x.md")
+    first = len(calls)
+    path_hits(view, "decisions/x")
+    path_hits(view, "wiki/decisions/x.md")
+    assert first > 0 and len(calls) == first

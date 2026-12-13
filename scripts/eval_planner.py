@@ -14,7 +14,7 @@ import statistics
 import time
 from pathlib import Path
 
-from scripts.direct_resolver import _claim_map, _hash_map, page_list, view_for_snapshot
+from scripts.direct_resolver import _claim_map, _hash_map, allowed_page_list, page_list, view_for_snapshot
 from scripts.query_planner import plan_search
 from scripts.request_context import RequestContext
 
@@ -48,6 +48,7 @@ def _prewarm(view) -> None:
     _claim_map(view)
     _hash_map(view)
     page_list(view)
+    allowed_page_list(view)
     if Path(view.index_path).is_file():
         _page_rows(view.index_path)
 

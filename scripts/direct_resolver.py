@@ -107,6 +107,17 @@ def page_list(view: StoreView) -> tuple:
     return _cached(view, "pages", (root / "wiki", root / "docs"), build)
 
 
+def allowed_page_list(view: StoreView) -> tuple:
+    """`page_list` filtered by the MCP read allow-list, computed once per generation:
+    checking 16,781 pages per query cost 5.3 s (Z3a-2 G5 failure, 13 Dec 2026)."""
+    root = Path(view.root)
+
+    def build():
+        return tuple(p for p in page_list(view) if readable_target(p, root=view.root) is not None)
+
+    return _cached(view, "allowed_pages", (root / "wiki", root / "docs"), build)
+
+
 def _claim_map(view: StoreView) -> dict:
     base = Path(view.root) / "wiki" / "claims"
 

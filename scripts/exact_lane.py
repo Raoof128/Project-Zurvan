@@ -14,8 +14,7 @@ import sqlite3
 import threading
 from urllib.parse import quote
 
-from scripts.direct_resolver import page_list
-from scripts.mcp_security import readable_target
+from scripts.direct_resolver import allowed_page_list
 
 MIN_LITERAL = 3
 T1_PATH_CAP = 10
@@ -83,7 +82,7 @@ def path_hits(view, literal) -> tuple:
     lit = literal.strip()
     while lit.startswith("./"):
         lit = lit[2:]
-    pages = [p for p in page_list(view) if readable_target(p, root=view.root) is not None]
+    pages = allowed_page_list(view)
     order = lambda p: (len(p), p)  # noqa: E731
     if lit in pages:
         return (lit,), ()
