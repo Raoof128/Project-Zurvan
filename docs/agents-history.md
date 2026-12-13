@@ -3,6 +3,17 @@
 Older `AGENTS.md` change entries, moved here verbatim on 2026-07-04 to keep the
 constraints file small. Newest entries live in [../AGENTS.md](../AGENTS.md).
 
+### 2026-12-06 (Australia/Sydney) — QA fixtures isolate graph reads and preserve teardown notices
+
+Raouf:
+- **Scope:** Full local quality run for the 29 November changes.
+- **Summary:** The three unstamped-graph test cases, including the no-ledger fallback, now read from their temporary stores and check the node count. The snapshot metrics test has its own dataset registry. The session guard suspends output capture while reporting external writes, so the notice reaches the terminal with buffered and unbuffered Python output.
+- **Files:** `tests/conftest.py`, `tests/test_conftest_guard_behaviour.py`, `tests/test_coherent_capture.py`, `tests/test_derived_health.py`.
+- **Verification:** The external-write fixture reproduced the missing notice with unbuffered output. After the fixes, all 49 tests in the three affected modules passed. The QA checkout uses a private copy of the working tree and corpus. Its initial authoritative file contents and derived index bytes matched live revision 4428. The copy has its own ledger revision because file identity changes on copy.
+- **Full gate:** Gates 0–25 ran in 58m18s and exited 0. Full pytest was 4,121 passed, 0 failed, 0 errors, 9 skipped, 14 warnings. Rust passed 141 tests plus the separately run embedding parity test. Clippy passed. Boundary was 27/27 and the live Z1b seal was 25/25. On the retired 50-item instrument the frozen search index scored 72% Top-1 and 74% Top-3. That legacy capture reports cross-component coherence unverified. Search and graph each finished current on the QA ledger. Three local publication export formats passed a supplementary CLI readback.
+- **Follow-ups:** The wiki audit reported 2,044 pages without a recognized incoming link, 143 duplicate titles, 58 missing frontmatter blocks, and 2 potentially uncited claims. All five mock ingestion cases also returned audit findings. Those reports do not fail the shell gate. The citation review found no evidence row for the claim marked unknown. The retracted claim retains a text-quote record at revision 1.
+- **Release handoff:** The tested tree was local `main` at `60222ad` plus uncommitted test-harness repairs. Installing the verified Rust MCP build and running a smoke test against the installed executable remain open. The installed broker passed its seal checks. Z1b still requires the live budget-exhaustion refusal.
+
 ### 2026-11-29 (Australia/Sydney) — Boundary's 23 blocked files were 18 false positives from registering an annotation field; the one true positive is a gold item that was never blind
 
 Raouf:
