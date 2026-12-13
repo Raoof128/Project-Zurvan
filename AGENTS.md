@@ -88,6 +88,32 @@ See `CLAUDE.md` for the agent quickstart (commands, layout).
 Newest first. Entries older than the most recent two are archived **verbatim** in
 [docs/agents-history.md](docs/agents-history.md); append new entries here per the change protocol.
 
+### 2026-12-13c (Australia/Sydney) — Z3a.1 selective T1 passes its declared DEV gate (G1–G5); Z3a stays FAILED; planner still opt-in
+
+Raouf:
+- **Scope:** Raouf: "proceed do all". The Z3a commits were pushed (`origin/main` = `ef27061`) after a check that no private path and no instrument query (0 verbatim hits over 7 instrument files) was in them. Then the one Z3a defect that cost the gate was taken up as a separate, declared change.
+- **Diagnosis (live store, derived numbers only):** both Z3a-2 G2 losses (DEV items 49 and 50, error_string) are routed with a literal whose phrase lane hit its 50-chunk cap, across 34 and 25 pages. T1 filled all ten slots, the target was in none of them, and the hybrid list held it at rank 1.
+- **Change (`137a73e`, test-first):** T1 goes above T2 only when it is selective (`len(T1) <= limit // 2`); otherwise T2 keeps the top and T1 fills below it. T0 is unchanged. Policy id `routed_tiers_v2`; the plan event records `t1_selective`. Declared in the spec §11 in the same commit, before the run, with the threshold fixed there.
+- **Measurement Z3a.1-1 (one run, no Z3a.1-2):** DEV through `eval planner` on snapshot `z3a1-dev-20261213T093047130990Z-75143` (manifest `e3379534…`), 190 scored items, baseline recomputed on that snapshot (identical to Z3a-2's: R@10 0.822, MRR 0.730).
+  - **G1 PASS** (identity violations [], misroutes []).
+  - **G2 PASS:** every critical stratum equals its baseline (exact_identifier 1.000, path 0.846, hash 0.231, error_string 0.923, code 1.000); combined critical equal.
+  - **G3 PASS:** R@10 0.822 → 0.822, MRR 0.730 → 0.734.
+  - **G4 PASS** (`test_z3a_scope_sentinel.py`).
+  - **G5 PASS:** planner-own p95 at most 18.5 ms (path), 13.5 ms (hash and error_string).
+  - One mover only: path item 18, rank 3 → 1. False `not_found` 0.
+  - **The cost, reported:** Z3a-2's two path gains (items 21 and 25, absent → 1 and absent → 7) are gone, because path-matched T1 pages count toward the same selectivity limit. Z3a.1 recovers the error strings and gives back the path gains; net it beats the baseline on one item.
+  - Report (0600, private): `~/.zurvan/reports/z3a1-dev-2026-12-13.json`.
+- **What the PASS means:** Z3a.1 is eligible for a sealed HOLDOUT promotion once the Z1b suite is renewed. It is not the default. Z3a's own verdict stays FAILED. Default search, MCP and the Rust server are unchanged.
+- **Suite renewal prepared, not run:** `~/.zurvan/z1b/new_suite-20261213.sh` (the 2026-11-13 operator script with `STAMP=20261213` and `OLD_SUITE=97d564c6d51b048b`; nothing else changed). Broker not stale, DEV digest unchanged (`36c69543…`), inbox spec identical to `eval/z1b/spec.json`. It needs Raouf's sudo in a terminal: `preflight`, `draft` (hours, model spend), `seal`.
+- **Files:** `scripts/query_planner.py`, `tests/test_query_planner.py`, `tests/test_cli_search_plan.py`, `docs/superpowers/specs/2026-12-13-z3a-query-planner-design.md` (§11), `docs/status/receipts.json`, `docs/status/index.md`, AGENTS.md, CHANGELOG.md, `docs/agents-history.md` (rotation).
+- **Verification:** the three new tests failed first (2 failed for the right reasons; the selective case already held and stays as a guard), then all Z3a tests passed (140); the gate numbers above; `public_repo_guard.py`, `boundary scan-diff`, `git diff --check`.
+- **Follow-ups:**
+  1. Path T1 selectivity: count path-matched pages separately from phrase hits, to keep both the error-string and the path gains. A new declared measurement (Z3a.2), not a re-run of this one.
+  2. M8: fixed T0/T1 scores mean routed items never abstain; abstention is its own design (Z2 candidate work).
+  3. Z3b: a `source_path` index (cold `--plan` costs about 7 s), per-page project scope, then the Rust port under the parity gate.
+  4. Trigram (Z3a-T, §5.7) stays unrun: it was gated on Z3a's §5.6, which failed.
+  5. Raouf: run the suite renewal; rotate the sudo password.
+
 ### 2026-12-13b (Australia/Sydney) — Z3a query planner built opt-in (`search --plan`); its development gate FAILED twice and it is not the default
 
 Raouf:
@@ -141,18 +167,3 @@ Raouf:
   5. Trigram (Z3a-T) is not run: §5.7 runs only after §5.6 passes.
   6. Promotion needs a newly sealed suite.
   7. Rotate the sudo password.
-
-### 2026-12-13 (Australia/Sydney) — Release close-out: tested MCP server installed, Z1b closed on the live broker, store follow-ups cleared
-
-Raouf:
-- **Scope:** Raouf asked what remained of the November upgrade, then "proceed do all and please close all". His answers: Z1b, spend the last 5 runs and close it (reverses the 2026-11-14 choice to keep them); gold INDEX 0, keep it and record it as non-blind; the ingest-fidelity spec, commit it as a draft.
-- **Rust MCP server installed.** Built `rust/zurvan-mcp` in release mode from `main`. The `rust/` tree is byte-identical to the QA-tested `60222ad`. `doctor`, `self-test` and `scripts/e2e_mcp_smoke.py` passed on the build, and again on `~/.zurvan/bin/zurvan-mcp` after an atomic copy-and-rename (20 tools on both protocol versions). The 16 Nov binary is kept in `~/.zurvan/backups/mcp-binary-2026-12-13/`. Clients pick up the new server on restart.
-- **Z1b is CLOSED (operationally).** Suite `97d564c6d51b048b`, installed broker `661d3d3`, budget 5, open incidents 0, seal-check 25/25 before starting. Five distinct frozen commits (`1a2bcf8`, `e80a248`, `d21afe1`, `8c61610`, `60222ad`) each ran the 160-item HOLDOUT from a clean detached worktree with the committed `closure-baseline` declaration. All five returned `ok`, `seal_valid: true`, Recall@1 0.627, @3 0.826, @10 0.897, MRR 0.76, abstain 0/10. Each was charged exactly once (5 → 0). The scores equal the 2026-11-14 run because none of these commits changes retrieval, so this is one measurement repeated, not five. A sixth run at `8fded99` was refused `SUITE_RENEWAL_REQUIRED`, uncharged (budget stayed 0). That is the suite's ninth attempt after eight charged runs, and the last missing live proof of gate 4. Seal-check afterwards `ok: true`. Host load peaked near 36 during run 3 from other processes, and no run failed. Any future promotion needs a newly sealed suite.
-- **Gold INDEX 0:** kept in the 50-item instrument and recorded as non-blind in decision `retrieval-instrument-gold-index-0-is-kept-and-reco` (by index only). The frozen artifacts are untouched, and nothing was released through Boundary.
-- **S-P-O backfill:** 493 current claims had no triple. Sonnet subagents proposed one triple per claim. A first pass rejected 161 of 165 claims under one stock note and was redone claim by claim. 346 proposals then passed the 2026-11-16b rules unchanged. A stricter rule this time (a relational predicate needs an entity object) removed 29 more. 317 were applied in one `claim structure --apply` operation (ledger revision 4463), and `claim doctor` was clean. 176 current claims still have no triple.
-- **Decision supersessions:** all 30 prose cases from the 2026-11-29 review were classified. 6 name exactly one replaced decision and are linked (revisions 4464–4469): 9 are partial replacements, 10 are not supersessions, 3 have no target page and 2 are ambiguous. Several suggested commands in the review file had OLD and NEW reversed, so none was run as written. The verdicts are in `~/.zurvan/decision-supersession-review-2026-12-13.json` (private, not committed: it quotes decision text).
-- **Audit citation flags:** claim `clm_77c3f088cce2beef` (status unknown, no evidence row) is superseded by `clm_7eba8e360a710202`. Its main fact is anchored verbatim to the Stage 2 decision page, and its outdated certificate caveat is dropped: Cloudflare Origin CA certificates replaced the copied AutoSSL ones on 2026-09-27. The retracted claim still carries its revision-1 evidence, so that flag is a scanner false positive.
-- **Housekeeping:** `docs/superpowers/specs/2026-11-01-ingest-fidelity-design.md` is committed as a DRAFT, not approved for build. The `iou-batch` worktree held an older draft of the 29 Nov log lines, which is backed up as a patch, and the worktree and its branch, which pointed at `60222ad`, are removed. `z1b-escape-probe` and `z1b-gate5-probe-97d564c6` stay as gate 5 evidence. The `z1b-close` worktree used for the runs is removed.
-- **Files:** `AGENTS.md`, `CHANGELOG.md`, `docs/agents-history.md` (rotation), `README.md`, `docs/status/receipts.json`, `docs/status/index.md`. The QA harness fixes are in `0663933` and the draft spec in `d2b9e01`.
-- **Verification:** the commands above. `tests/test_z1b_closure.py`, `tests/test_status_index.py` and `tests/test_check_gate_status_index.py` passed, `status_index.py --check` passed, and `public_repo_guard.py`, `boundary scan-diff` and `git diff --check` were clean. The full suite was not re-run: no code changed after the 6 Dec full gate.
-- **Follow-ups:** 176 claims without a triple wait for Z3 sentence splitting. The 9 partial and 2 ambiguous supersessions need Z7 or a person. The wiki audit's 2,044 orphan pages, 143 duplicate titles and 58 frontmatter gaps are unchanged. Z3, Z6 and video/audio regions are roadmap. Rotate the sudo password (outside the repo, and Raouf's to do).

@@ -24,7 +24,7 @@ _none recorded_
 
 | Date | Item | Evidence | Note |
 |---|---|---|---|
-| 2026-12-13 | Z3a query planner, Python reference, opt-in `search --plan` | `docs/superpowers/specs/2026-12-13-z3a-query-planner-design.md` | Development gate FAILED in both declared runs (Z3a-2: G2 error_string 0.923->0.769, G5 path p95 26 s, since fixed and not re-gated). Not the default; default search, MCP and Rust unchanged. |
+| 2026-12-13 | Z3a query planner, Python reference, opt-in `search --plan` | `docs/superpowers/specs/2026-12-13-z3a-query-planner-design.md` | Z3a development gate FAILED in both declared runs (Z3a-2: G2 error_string 0.923->0.769, G5 path p95 26 s). Z3a.1 (selective T1, routed_tiers_v2) PASSED its own declared run Z3a.1-1 (G1-G5; R@10 0.822->0.822, MRR 0.730->0.734); eligible for HOLDOUT promotion after suite renewal. Still opt-in; default search, MCP and Rust unchanged. |
 | 2026-12-13 | Tested Rust MCP build installed | `CHANGELOG.md#2026-12-13-australiasydney--release-close-out-tested-mcp-server-installed-z1b-closed-on-the-live-broker-store-follow-ups-cleared` | Built from main with the QA-tested rust/ tree. doctor, self-test and the end-to-end smoke passed on the installed binary. |
 | 2026-12-06 | Full local QA of the November upgrade | `CHANGELOG.md#2026-12-06-australiasydney--qa-fixtures-isolate-graph-reads-and-preserve-teardown-notices` | Gates 0–25 exited 0 on the local working tree. Pytest passed 4,121 with 9 skipped. The wiki audit reported 2,247 findings. |
 | 2026-12-06 | Installed Z1b broker seal | `CHANGELOG.md#2026-12-06-australiasydney--qa-fixtures-isolate-graph-reads-and-preserve-teardown-notices` | All 25 seal checks passed. The live budget-exhaustion refusal remains open. |

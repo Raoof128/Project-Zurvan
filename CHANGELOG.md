@@ -1,5 +1,31 @@
 ## Change Log
 
+### 2026-12-13c (Australia/Sydney) — Z3a.1 selective T1 passes its declared DEV gate (G1–G5); Z3a stays FAILED; planner still opt-in
+
+Raouf:
+- **Scope:** Raouf: "proceed do all". The Z3a commits were pushed (`origin/main` = `ef27061`) after a check that no private path and no instrument query (0 verbatim hits over 7 instrument files) was in them. Then the one Z3a defect that cost the gate was taken up as a separate, declared change.
+- **Diagnosis (live store, derived numbers only):** both Z3a-2 G2 losses (DEV items 49 and 50, error_string) are routed with a literal whose phrase lane hit its 50-chunk cap, across 34 and 25 pages. T1 filled all ten slots, the target was in none of them, and the hybrid list held it at rank 1.
+- **Change (`137a73e`, test-first):** T1 goes above T2 only when it is selective (`len(T1) <= limit // 2`); otherwise T2 keeps the top and T1 fills below it. T0 is unchanged. Policy id `routed_tiers_v2`; the plan event records `t1_selective`. Declared in the spec §11 in the same commit, before the run, with the threshold fixed there.
+- **Measurement Z3a.1-1 (one run, no Z3a.1-2):** DEV through `eval planner` on snapshot `z3a1-dev-20261213T093047130990Z-75143` (manifest `e3379534…`), 190 scored items, baseline recomputed on that snapshot (identical to Z3a-2's: R@10 0.822, MRR 0.730).
+  - **G1 PASS** (identity violations [], misroutes []).
+  - **G2 PASS:** every critical stratum equals its baseline (exact_identifier 1.000, path 0.846, hash 0.231, error_string 0.923, code 1.000); combined critical equal.
+  - **G3 PASS:** R@10 0.822 → 0.822, MRR 0.730 → 0.734.
+  - **G4 PASS** (`test_z3a_scope_sentinel.py`).
+  - **G5 PASS:** planner-own p95 at most 18.5 ms (path), 13.5 ms (hash and error_string).
+  - One mover only: path item 18, rank 3 → 1. False `not_found` 0.
+  - **The cost, reported:** Z3a-2's two path gains (items 21 and 25, absent → 1 and absent → 7) are gone, because path-matched T1 pages count toward the same selectivity limit. Z3a.1 recovers the error strings and gives back the path gains; net it beats the baseline on one item.
+  - Report (0600, private): `~/.zurvan/reports/z3a1-dev-2026-12-13.json`.
+- **What the PASS means:** Z3a.1 is eligible for a sealed HOLDOUT promotion once the Z1b suite is renewed. It is not the default. Z3a's own verdict stays FAILED. Default search, MCP and the Rust server are unchanged.
+- **Suite renewal prepared, not run:** `~/.zurvan/z1b/new_suite-20261213.sh` (the 2026-11-13 operator script with `STAMP=20261213` and `OLD_SUITE=97d564c6d51b048b`; nothing else changed). Broker not stale, DEV digest unchanged (`36c69543…`), inbox spec identical to `eval/z1b/spec.json`. It needs Raouf's sudo in a terminal: `preflight`, `draft` (hours, model spend), `seal`.
+- **Files:** `scripts/query_planner.py`, `tests/test_query_planner.py`, `tests/test_cli_search_plan.py`, `docs/superpowers/specs/2026-12-13-z3a-query-planner-design.md` (§11), `docs/status/receipts.json`, `docs/status/index.md`, AGENTS.md, CHANGELOG.md, `docs/agents-history.md` (rotation).
+- **Verification:** the three new tests failed first (2 failed for the right reasons; the selective case already held and stays as a guard), then all Z3a tests passed (140); the gate numbers above; `public_repo_guard.py`, `boundary scan-diff`, `git diff --check`.
+- **Follow-ups:**
+  1. Path T1 selectivity: count path-matched pages separately from phrase hits, to keep both the error-string and the path gains. A new declared measurement (Z3a.2), not a re-run of this one.
+  2. M8: fixed T0/T1 scores mean routed items never abstain; abstention is its own design (Z2 candidate work).
+  3. Z3b: a `source_path` index (cold `--plan` costs about 7 s), per-page project scope, then the Rust port under the parity gate.
+  4. Trigram (Z3a-T, §5.7) stays unrun: it was gated on Z3a's §5.6, which failed.
+  5. Raouf: run the suite renewal; rotate the sudo password.
+
 ### 2026-12-13b (Australia/Sydney) — Z3a query planner built opt-in (`search --plan`); its development gate FAILED twice and it is not the default
 
 Raouf:
