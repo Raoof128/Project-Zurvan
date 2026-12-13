@@ -23,6 +23,8 @@ _none recorded_
 
 | Date | Item | Evidence | Note |
 |---|---|---|---|
+| 2026-12-06 | Full local QA of the November upgrade | `CHANGELOG.md#2026-12-06-australiasydney--qa-fixtures-isolate-graph-reads-and-preserve-teardown-notices` | Gates 0–25 exited 0 on the local working tree. Pytest passed 4,121 with 9 skipped. The wiki audit reported 2,247 findings. |
+| 2026-12-06 | Installed Z1b broker seal | `CHANGELOG.md#2026-12-06-australiasydney--qa-fixtures-isolate-graph-reads-and-preserve-teardown-notices` | All 25 seal checks passed. The live budget-exhaustion refusal remains open. |
 | 2026-11-04 | F1 extraction claim overwrite: content-identified pages, explicit cross-owner conflict | `tests/test_extract_identity.py` | Audit 2026-10-22 §3. |
 | 2026-11-04 | F2 empty evidence admitted: one admission layer on every path | `tests/test_evidence_admission.py` | Audit 2026-10-22 §3. |
 | 2026-11-04 | F3 federated hybrid searched the home index: explicit store handle | `tests/test_store_handle.py` | Audit 2026-10-22 §3; federation test in tests/test_cross_project_search.py. |

@@ -4,6 +4,7 @@ what makes operators reach for a rebuild they do not need."""
 import pytest
 
 from scripts import derived_health as dh
+from scripts.graph_schema import read_graph_meta
 from scripts import knowledge_revision as kr
 
 
@@ -46,9 +47,12 @@ def test_a_write_after_the_build_makes_it_stale_not_invalid(store):
     assert state == dh.STALE and int(built) == now - 1
 
 
-def test_an_unstamped_store_is_invalid(store):
+def test_an_unstamped_store_is_invalid(store, monkeypatch):
     import scripts.graph_build as gb
-    gb.build_graph(str(store / "data" / "graph.sqlite"))       # live, unstamped
+    monkeypatch.setattr(gb, "PROJECT_ROOT", store)
+    db = store / "data" / "graph.sqlite"
+    gb.build_graph(str(db))
+    assert read_graph_meta(db)["node_count"] == "1"
     state, _, _, reason = dh.store_health("graph", store)
     assert state == dh.INVALID and "no truthful source snapshot" in reason
 
@@ -78,9 +82,12 @@ def test_a_store_with_no_ledger_is_invalid_not_refused(tmp_path, monkeypatch):
     (tmp_path / "wiki" / "a.md").write_text("# a\n")
     import scripts.graph_build as gb
     from scripts.build_snapshot import inputs_for_rebuild
+    monkeypatch.setattr(gb, "PROJECT_ROOT", tmp_path)
+    db = tmp_path / "data" / "graph.sqlite"
     with inputs_for_rebuild(tmp_path) as bs:
         assert bs is None
-        gb.build_graph(str(tmp_path / "data" / "graph.sqlite"), snapshot=bs)
+        gb.build_graph(str(db), snapshot=bs)
+    assert read_graph_meta(db)["node_count"] == "1"
     assert dh.store_health("graph", tmp_path)[0] == dh.INVALID
 
 

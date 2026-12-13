@@ -116,11 +116,15 @@ def test_gate_9_no_deadlock_from_a_stale_index(store):
         assert bs.revision == kr.current(store).revision
 
 
-def test_an_unstamped_required_store_is_unverified_not_agreement(store):
+def test_an_unstamped_required_store_is_unverified_not_agreement(store, monkeypatch):
     """Design §9.1: a missing stamp must never read as agreement."""
     import scripts.graph_build as gb
+    from scripts.graph_schema import read_graph_meta
     _rebuild(store, kinds=("search",))
-    gb.build_graph(str(store / "data" / "graph.sqlite"))          # live, unstamped
+    monkeypatch.setattr(gb, "PROJECT_ROOT", store)
+    db = store / "data" / "graph.sqlite"
+    gb.build_graph(str(db))
+    assert read_graph_meta(db)["node_count"] == "1"
     with pytest.raises(bsn.SnapshotNotReady) as exc:
         bsn.capture_coherent(store, purpose="measurement", required=MEASURE)
     assert exc.value.component == "graph"
@@ -307,8 +311,11 @@ def test_eval_of_a_legacy_snapshot_or_the_live_index_is_unverified(store):
         assert _coherence_of(str(s.index_path))["status"] == "UNVERIFIED"
 
 
-def test_the_metrics_carry_snapshot_coherence(store, tmp_path):
-    from scripts import eval_search
+def test_the_metrics_carry_snapshot_coherence(store, tmp_path, monkeypatch):
+    from scripts import eval_datasets, eval_search
+    registry = tmp_path / "datasets.json"
+    registry.write_text(json.dumps({"datasets": {}}), encoding="utf-8")
+    monkeypatch.setattr(eval_datasets, "REGISTRY", registry)
     _rebuild(store)
     gold = tmp_path / "gold.jsonl"
     gold.write_text(json.dumps({"query": "alpha page",

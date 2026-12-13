@@ -98,8 +98,13 @@ def test_a_write_from_the_run_itself_still_fails_the_session(tmp_path):
     assert "Attributed to THIS run" in result.output
 
 
-def test_a_write_from_another_session_does_not_fail_the_run(tmp_path):
+@pytest.mark.parametrize("unbuffered", [False, True], ids=["buffered", "unbuffered"])
+def test_a_write_from_another_session_does_not_fail_the_run(tmp_path, monkeypatch, unbuffered):
     """The case that aborted two twenty-minute gates for no reason."""
+    if unbuffered:
+        monkeypatch.setenv("PYTHONUNBUFFERED", "1")
+    else:
+        monkeypatch.delenv("PYTHONUNBUFFERED", raising=False)
     result = _nested(tmp_path, _EXTERNAL)
     assert result.returncode == 0, (
         "an unrelated session's write still failed the suite:\n"

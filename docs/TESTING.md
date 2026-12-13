@@ -16,7 +16,7 @@ bash scripts/check.sh
 
 The list below describes the original 22 stages. `scripts/check.sh` now runs gates 0 to 25 and is the authoritative list.
 1. **Public Repo Guard**: Ensures no absolute paths, tokens, or private files are tracked.
-2. **Pytest Suite** (4,109 tests as of 17 Nov 2026): Runs all unit and integration tests in the `tests/` directory.
+2. **Pytest suite.** On 6 December 2026, pytest collected 4,129 items and reported one skip during collection. The full run finished with 4,121 passed, 9 skipped, 0 failures and 0 errors. [QA record](../CHANGELOG.md#2026-12-06-australiasydney--qa-fixtures-isolate-graph-reads-and-preserve-teardown-notices)
 3. **Reliability Gauntlet**: Processes sample raw files (PDF, MD, TXT) to verify the ingest/extract pipeline doesn't crash on messy data.
 4. **Wiki Audit**: Runs `scripts/audit_wiki.py` to ensure all generated Markdown files have correct YAML frontmatter, valid links, and citations.
 5. **Index Rebuild**: Rebuilds the search and graph databases.

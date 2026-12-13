@@ -19,6 +19,7 @@ import os
 import sqlite3
 import sys
 import uuid
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -104,21 +105,18 @@ def _snapshot() -> dict:
 
 
 def _report(config, message: str) -> None:
-    """Emit a notice that survives a PASSING run.
-
-    pytest captures file descriptor 2 wholesale, so neither `print` nor
-    `sys.__stderr__` reaches anyone unless the test fails — and this notice
-    exists precisely for runs that pass. The terminal reporter writes to the
-    real output stream. `test_conftest_guard_behaviour` caught the first two
-    attempts at this; a diagnostic nobody sees is not a diagnostic.
-    """
-    reporter = config.pluginmanager.get_plugin("terminalreporter")
-    if reporter is None:                       # -p no:terminal, or an odd harness
-        print(message, file=sys.__stderr__, flush=True)
-        return
-    reporter.write_sep("-", "live store")
-    for line in message.splitlines():
-        reporter.write_line(line)
+    """Show the notice even when pytest captures a passing fixture's teardown."""
+    capture = config.pluginmanager.get_plugin("capturemanager")
+    # With unbuffered output the reporter writes immediately to the captured
+    # descriptor. Suspend capture for the notice so a passing run keeps it.
+    with capture.global_and_fixture_disabled() if capture is not None else nullcontext():
+        reporter = config.pluginmanager.get_plugin("terminalreporter")
+        if reporter is None:
+            print(message, file=sys.__stderr__, flush=True)
+        else:
+            reporter.write_sep("-", "live store")
+            for line in message.splitlines():
+                reporter.write_line(line)
 
 
 @pytest.fixture(scope="session", autouse=True)

@@ -3,7 +3,7 @@
 > **Local-first LLM knowledge engine** — ingest any document, extract structured knowledge, and query it via hybrid search, graph expansion, or MCP agent memory.
 
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue?logo=python&logoColor=white)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-4%2C109-brightgreen)](docs/TESTING.md)
+[![Tests](https://img.shields.io/badge/tests-4%2C129-brightgreen)](docs/TESTING.md)
 [![Obsidian](https://img.shields.io/badge/Obsidian-compatible-7c3aed?logo=obsidian&logoColor=white)](docs/obsidian/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20server-orange)](docs/mcp/)
@@ -12,7 +12,7 @@
 
 ---
 
-## Current status (November 2026)
+## Current status (December 2026)
 
 This README describes the feature set up to Phase 18. Later work is recorded in [CHANGELOG.md](CHANGELOG.md) and summarised for contributors in [CLAUDE.md](CLAUDE.md). The main additions since then:
 

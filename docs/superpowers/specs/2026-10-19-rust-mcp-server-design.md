@@ -716,13 +716,25 @@ Named promises this document makes and does not pay:
   unchanged here because descriptions are part of parity; a deliberate
   rewrite of the 14 descriptions is a separate, measurable change.
 - **IOU-4 `python-expand-determinism`** — sort the Python BFS frontier
-  (§4.6) so expand/context parity becomes exact.
+  (§4.6) so expand/context parity becomes exact. **PAID** 2026-11-29
+  (`1a2bcf8`): `scripts/graph_context.py` follows `graph.rs` `expand` exactly
+  (frontier in `node_id` order, edges by (other node_id, edge_type), first
+  discovery wins, title ties broken on `path`); measured before the fix, 2
+  different expansions across 10 hash seeds. A `NULL` title also crashed the
+  old sort; it now sorts first, as Rust's `Option` does.
 - **IOU-5 `python-read-gate`** — the allow-list in the Python server.
   **PAID** 2026-10-20: `scripts/mcp_security.readable_target`, judged on
   stored names (F_GETPATH on macOS), for read_page, file resources, the
   fixed resources and the claim source; `tests/test_mcp_read_gate.py`.
 - **IOU-6 `index-health-in-stamp`** — carry `index_health`'s verdict in the
-  §7.8 stamp so "built from rev 745" cannot hide a truncated index.
+  §7.8 stamp so "built from rev 745" cannot hide a truncated index. **PAID,
+  narrowed,** 2026-11-29 (`e80a248`). As written it would have stamped a
+  constant: promotion already refuses an index failing
+  `check_index_health(deep=True)`, and `index_health` cannot see a
+  consistent-but-truncated index anyway. The stamp now carries the Z0
+  coherence verdict instead — `INVALID: <reason>` with
+  `derived_health.stamp_verdict`'s reasons — and names a ledger that is not
+  `CLEAN`. Coherent stamps are byte-identical to before.
 - **IOU-7 `orient-tool`** — A12. **PAID** by plan Task 14 (`611d6d2`): in
   both servers; measured schema cost +1,053 characters (~+263 tokens/session).
 - **IOU-8 `python-instructions`** — give the Python server the same A1
@@ -733,6 +745,17 @@ Named promises this document makes and does not pay:
   the identical score set at 0.2 s. Same results, so no ranking change, but
   it touches the retrieval path, so it ships with a before/after
   `eval_search` entry in CHANGELOG.md. Not in this project.
+  **NOT SHIPPED — premise did not hold at scale (measured 2026-11-29, 495,459
+  chunks, host under load).** Selecting `rowid` is still 15x cheaper than
+  `chunk_id` (659 ms vs 9,651 ms, identical score maps), but the fused score is
+  keyed by `chunk_id`, and the cheapest rowid-to-chunk_id map — a scan of the
+  primary-key autoindex — costs ~3 s itself: a win on a 300k-match query, a
+  loss on a small one. A join to `chunks` was no faster (8-22 s), because any
+  read of a chunks row lands on a page dominated by its text. And FTS is not
+  where a CLI query spends its time: stage timings 2.3 s FTS, 1.3 s query
+  embedding, **15.6 s vector scan** of 19.4 s (51 s more on a cold model load).
+  The cost worth attacking is the full vector scan, which is a ranking-policy
+  question ("full scan, never KNN"), not an IOU.
 - **IOU-10 `python-graph-stats-creates-db`** — found in Task 5:
   `graph_query.get_stats` opens read-WRITE, so with `data/` present and the
   graph missing it CREATES an empty `data/graph.sqlite` (the invariant every
