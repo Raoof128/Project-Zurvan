@@ -19,7 +19,7 @@ This README describes the feature set up to Phase 18. Later work is recorded in 
 - **Boundary**, an egress gate that runs first in the quality gate.
 - **A knowledge ledger and a claim ledger** (`zurvan claim ...`, `zurvan decision supersede`): revisions, evidence selectors and supersession links.
 - **A Rust MCP server** in `rust/zurvan-mcp`, alongside the Python one.
-- **Evaluation hygiene.** Z1a is closed. Z1b, the sealed evaluation, is not closed.
+- **Evaluation hygiene.** Z1a is closed. Z1b, the sealed evaluation, closed on 13 December 2026, when the live broker refused a run after the suite's budget was spent. A future promotion needs a newly sealed suite.
 
 Known limits:
 

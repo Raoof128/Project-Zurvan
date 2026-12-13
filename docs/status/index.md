@@ -16,6 +16,7 @@ _none recorded_
 
 | Date | Item | Evidence | Note |
 |---|---|---|---|
+| 2026-12-13 | Z1b sealed evaluation | `CHANGELOG.md#2026-12-13-australiasydney--release-close-out-tested-mcp-server-installed-z1b-closed-on-the-live-broker-store-follow-ups-cleared` | Suite 97d564c6d51b048b: five charged HOLDOUT runs spent the budget, then the installed broker refused the ninth attempt with SUITE_RENEWAL_REQUIRED, uncharged. Seal-check 25/25. |
 | 2026-09-29 | Z1a observability | `docs/superpowers/plans/2026-09-29-z1a-observability.md` |  |
 | 2026-09-28 | Z0 measurement snapshots | `docs/superpowers/plans/2026-09-28-z0-step7-closure.md` |  |
 
@@ -23,6 +24,7 @@ _none recorded_
 
 | Date | Item | Evidence | Note |
 |---|---|---|---|
+| 2026-12-13 | Tested Rust MCP build installed | `CHANGELOG.md#2026-12-13-australiasydney--release-close-out-tested-mcp-server-installed-z1b-closed-on-the-live-broker-store-follow-ups-cleared` | Built from main with the QA-tested rust/ tree. doctor, self-test and the end-to-end smoke passed on the installed binary. |
 | 2026-12-06 | Full local QA of the November upgrade | `CHANGELOG.md#2026-12-06-australiasydney--qa-fixtures-isolate-graph-reads-and-preserve-teardown-notices` | Gates 0–25 exited 0 on the local working tree. Pytest passed 4,121 with 9 skipped. The wiki audit reported 2,247 findings. |
 | 2026-12-06 | Installed Z1b broker seal | `CHANGELOG.md#2026-12-06-australiasydney--qa-fixtures-isolate-graph-reads-and-preserve-teardown-notices` | All 25 seal checks passed. The live budget-exhaustion refusal remains open. |
 | 2026-11-04 | F1 extraction claim overwrite: content-identified pages, explicit cross-owner conflict | `tests/test_extract_identity.py` | Audit 2026-10-22 §3. |
