@@ -36,7 +36,7 @@ def test_search_plan_json_resolves_a_claim(tmp_path):
     assert p.returncode == 0, p.stderr
     doc = json.loads(p.stdout)
     assert doc["status"] == "ok" and doc["route"]["query_class"] == "exact_identifier"
-    assert doc["policy_id"] == "routed_tiers_v1"
+    assert doc["policy_id"] == "routed_tiers_v2"
     assert doc["results"][0]["source_path"] == "wiki/claims/claim-0a1b2c3d.md"
 
 

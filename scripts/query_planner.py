@@ -20,7 +20,9 @@ from scripts.query_router import Route, route
 from scripts.request_context import ScopeError, check_scope
 
 SEMANTIC_POLICY = "weighted_sum_v1_kw0.2"
-ROUTED_POLICY = "routed_tiers_v1"
+# v2 (Z3a.1): T1 goes above T2 only when it is selective; a literal that matches more than half
+# the page no longer displaces the ranked list (Z3a-2 G2: two error strings lost a rank-1 answer).
+ROUTED_POLICY = "routed_tiers_v2"
 T0_SCORE, T1_SCORE = 1.0, 0.99
 ROUTABLE_INTENTS = {None, "exact_lookup", "semantic_lookup", "code_lookup"}
 UNSUPPORTED_INTENTS = {
@@ -44,6 +46,7 @@ class PlanResult:
     timings: dict
     reason: str | None = None
     claim_status: str | None = None
+    t1_selective: bool | None = None
 
 
 def _ms(start: float) -> float:
@@ -123,8 +126,12 @@ def plan_search(ctx, query: str, *, view, limit: int = 10, intent: str | None = 
         tier2, degraded = [], True
     timings["t2"] = _ms(t)
 
+    # Selective: the literal matches at most half the page. Otherwise exact matching does not
+    # discriminate, and the ranked list keeps the top while T1 only fills below it.
+    t1_selective = len(tier1) <= limit // 2
+    t1, t2 = _tag(tier1, "T1", T1_SCORE), _tag(tier2, "T2")
     merged, seen = [], set()
-    for c in _tag(tier0, "T0", T0_SCORE) + _tag(tier1, "T1", T1_SCORE) + _tag(tier2, "T2"):
+    for c in _tag(tier0, "T0", T0_SCORE) + (t1 + t2 if t1_selective else t2 + t1):
         if c["chunk_id"] in seen:
             continue
         seen.add(c["chunk_id"])
@@ -149,7 +156,8 @@ def plan_search(ctx, query: str, *, view, limit: int = 10, intent: str | None = 
         status = "ok"
     return PlanResult(status, merged, r, res, ROUTED_POLICY, _own(timings),
                       reason=reason,
-                      claim_status=res.claim_status)
+                      claim_status=res.claim_status,
+                      t1_selective=t1_selective)
 
 
 def _interleave(lists) -> list:
@@ -187,6 +195,7 @@ def plan_event(result: PlanResult, ctx) -> dict:
         "scope_digest": ctx.digest(),
         "policy_id": result.policy_id,
         "claim_status": result.claim_status,
+        "t1_selective": result.t1_selective,
         "timings": result.timings,
         "result_tiers": tiers,
     }

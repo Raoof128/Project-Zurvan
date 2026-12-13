@@ -90,7 +90,7 @@ def test_decision_slug_resolves_to_t0(ctx, view):
 
 
 def test_routed_policy_id(ctx, view):
-    assert plan_search(ctx, CLAIM, view=view, hybrid_fn=lambda q, n: []).policy_id == "routed_tiers_v1"
+    assert plan_search(ctx, CLAIM, view=view, hybrid_fn=lambda q, n: []).policy_id == "routed_tiers_v2"
 
 
 def test_unknown_claim_is_not_found_with_fill(ctx, view):
@@ -142,7 +142,7 @@ def test_plan_event_has_no_query_text(ctx, view):
     ev = plan_event(r, ctx)
     assert CLAIM not in json.dumps(ev) and ev["scope_digest"] == ctx.digest()
     assert ev["query_class"] == "exact_identifier" and ev["resolver"] == "hit"
-    assert ev["policy_id"] == "routed_tiers_v1" and "lanes" in ev
+    assert ev["policy_id"] == "routed_tiers_v2" and "lanes" in ev
 
 
 def test_plan_event_type_is_allowed():
@@ -250,3 +250,34 @@ def test_resolved_page_absent_from_index_is_degraded(ctx, tmp_path):
     (root / "wiki/claims/claim-0a1b2c3d.md").write_text(_claim_page("asserted"), encoding="utf-8")
     r = plan_search(ctx, CLAIM, view=view_for_snapshot(root, "a"), hybrid_fn=lambda q, n: [])
     assert r.status == "degraded" and "not in the index" in (r.reason or "")
+
+
+# ---- Z3a.1 selective T1 (2026-12-13): a literal that is everywhere must not displace the ranker -----
+
+def _common_literal_store(tmp_path, n_pages):
+    pages = {f"wiki/notes/log-{i:02d}.md": f"# Log {i}\n\nThe run ended with BROKER_TIMEOUT_EXCEEDED again.\n"
+             for i in range(n_pages)}
+    pages["wiki/notes/answer.md"] = "# Answer\n\nWhy the broker times out under host load.\n"
+    return view_for_snapshot(_fresh_store(tmp_path, pages), "a")
+
+
+def test_non_selective_literal_does_not_displace_the_ranked_list(ctx, tmp_path):
+    view = _common_literal_store(tmp_path, 12)          # 12 literal hits > limit // 2
+    top = chunk("ans", "wiki/notes/answer.md", 0.8)
+    r = plan_search(ctx, "BROKER_TIMEOUT_EXCEEDED", view=view, hybrid_fn=lambda q, n: [top])
+    assert r.route.query_class in ("error_string", "code")
+    assert r.results[0]["chunk_id"] == "ans" and r.results[0]["tier"] == "T2"
+    assert [c["tier"] for c in r.results[1:]] == ["T1"] * (len(r.results) - 1)   # T1 still fills
+
+
+def test_selective_literal_stays_above_the_ranked_list(ctx, tmp_path):
+    view = _common_literal_store(tmp_path, 3)           # 3 hits <= limit // 2
+    top = chunk("ans", "wiki/notes/answer.md", 0.8)
+    r = plan_search(ctx, "BROKER_TIMEOUT_EXCEEDED", view=view, hybrid_fn=lambda q, n: [top])
+    assert [c["tier"] for c in r.results] == ["T1", "T1", "T1", "T2"]
+
+
+def test_t1_selectivity_is_recorded_in_the_plan_event(ctx, tmp_path):
+    view = _common_literal_store(tmp_path, 12)
+    r = plan_search(ctx, "BROKER_TIMEOUT_EXCEEDED", view=view, hybrid_fn=lambda q, n: [])
+    assert plan_event(r, ctx)["t1_selective"] is False

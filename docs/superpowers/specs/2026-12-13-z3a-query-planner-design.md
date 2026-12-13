@@ -274,3 +274,24 @@ cases; switch `zurvan_search` to the planner behind the parity gate; extend the 
   gates G1–G5, the same DEV file and the same snapshot. Both results are reported; Z3a-2 is the
   one that describes the code that ships. This uses the one revision §5.6 allows; there is no
   Z3a-3.
+
+## 11. Z3a.1, selective T1 (a separate change, declared 13 Dec 2026 before it runs)
+
+Z3a's verdict is final and stays **FAILED** (Z3a-1 G2/G3, Z3a-2 G2/G5). Nothing below re-gates it.
+Z3a.1 is a new change with its own measurement, judged prospectively.
+
+- **Cause (diagnosed on the live store, derived numbers only):** both Z3a-2 G2 losses are
+  error-string items routed with a literal whose phrase lane hit its 50-chunk cap across 25 and
+  34 pages. T1 filled all ten slots, the target was in none of them, and the hybrid list held it
+  at rank 1.
+- **Change (one):** T1 goes above T2 only when it is selective, `len(T1) <= limit // 2`.
+  Otherwise T2 keeps the top and T1 fills below it. T0 is unchanged and stays first. The routed
+  policy id becomes `routed_tiers_v2`; the plan event records `t1_selective`. The threshold is
+  fixed here, before the run, and is not tuned on its result.
+- **Measurement Z3a.1-1:** `zurvan eval planner` on a fresh snapshot captured with
+  `required=("wiki","search")`, the same DEV file (`dev_sha256 36c69543…`), the baseline recomputed
+  on that snapshot in the same run, gates **G1–G5 exactly as §5.6** (G5 warm, harness timing
+  unchanged). One run; there is no Z3a.1-2.
+- **What a result means:** a PASS makes Z3a.1 eligible for a sealed HOLDOUT promotion once the
+  Z1b suite is renewed. It does not make the planner the default. A FAIL is reported as failed.
+  Either way default search, the MCP tools and the Rust server are unchanged.
