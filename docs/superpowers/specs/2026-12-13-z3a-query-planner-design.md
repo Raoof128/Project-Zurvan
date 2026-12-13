@@ -1,0 +1,262 @@
+# Z3a — Query planner, direct resolver and exact lanes (Python reference)
+
+**Date:** 13 December 2026 (Australia/Sydney) · **Status:** DESIGN, survived the 13 Dec gauntlet (§6); Raouf: "gap hunt and go", then "gauntlet it, if it survives go to inline implementation"
+(no question round; the calls below are Claude's and are marked as such) · **Stage:** first slice of
+canonical Z3 (`2026-09-18-zurvan-2-canonical-upgrade-spec.md` §10, §11.1, §26 Z3), roadmap package C.
+
+## 1. Why
+
+Every query today takes one path: split on `\W+`, OR every word into FTS5, scan every vector, fuse
+0.2/0.8 (`scripts/hybrid_search.py:80-92`, Rust `search.rs fts_match`). A claim id, a file path, a
+hash, an error string or a code symbol loses its structure on the way in, and nothing can say
+"that key does not exist" — every answer is a ranked list. No caller scope exists anywhere in the
+query path; isolation holds only because one index covers one store. Z1b closed on 13 Dec 2026, so
+there is now a sealed instrument with per-stratum grading (`eval/z1b/spec.json`, 16 strata) and a
+free DEV set of 203 items (about 13 per stratum) to measure a planner against.
+
+Evidence gathered for this design (13 Dec 2026): code recon of both engines, a gap hunt of the
+store's 2026 record, and current web sources (SQLite FTS5 docs; Authorization-First Retrieval,
+TrustNLP 2026; MCP 2025-06-18 / 2025-11-25 / 2026-07-28 changelogs; 2026 routing and code-search
+papers). The findings that shape it are cited inline.
+
+## 2. Goals, non-goals, anti-goals
+
+**Goals (Z3a):**
+1. An immutable `RequestContext` that every lane receives; the planner may narrow it, never widen.
+2. A direct resolver: exact structured keys are answered from their authoritative store, not ranked.
+3. A deterministic rules-first router that classifies a query and chooses lanes.
+4. Exact lanes on the EXISTING index for routed classes (FTS5 phrase on `chunks_fts`, literal
+   `source_path` match). A trigram lane is built only if a pre-declared measurement says it pays (§6).
+5. An explicit result status: `ok`, `not_found` (an exact key that resolves to nothing),
+   `unsupported` (an intent whose subsystem does not exist), `degraded` (semantic lane unavailable).
+6. A `retrieval.plan` trace event and latency recorded by query class.
+7. Per-stratum DEV measurement of the planner against today's engine, before/after in CHANGELOG.
+
+**Non-goals (Z3a):** the Rust port and switching MCP `zurvan_search` to the planner (that is Z3b,
+under the parity gate); a learned intent router (no training data; 2026 evidence mixed:
+arXiv 2604.03455, 2605.27220); HyDE (spec §10.6: LAB only); sentence-splitting claims for S-P-O
+(stays with a later Z3 slice); changing the sealed-eval adapter (`z1b_candidate.py`) — it changes
+with the next sealed suite, because the current suite's budget is spent; semantic abstention
+(needs calibration on the `not_found` stratum; a later slice).
+
+**Anti-goals (a failure even if it "works"):**
+- Any change to results for a query the router classes as `semantic`. Those must be byte-identical
+  to `search_hybrid` today (same chunk ids, order and scores).
+- Any lane, candidate pool or trace that touches a store outside the request's scope.
+- A `not_found` for a key that exists, or an `ok` that hides a failed lookup.
+- Redefining a gate after seeing numbers.
+
+## 3. Constraints
+
+- Rule 4: a ranking/indexing change needs a before/after `eval_search` documented in CHANGELOG;
+  the fusion `policy_id` must change for any query whose ranking can change.
+- `search_hybrid` and the fusion policy `weighted_sum_v1_kw0.2` are not modified. RRF lost on
+  measurement in 2026-09-13h; it is not reintroduced for the semantic route.
+- Published stores are never written in place (`sqlite_publish.py`); a new FTS table, if any,
+  arrives only through a full rebuild that publishes a new generation.
+- Read-only: searching mints no ledger revision. The resolver reads `data/claims.sqlite`, decision
+  pages, the source registry and the trace store; it writes nothing.
+- The MCP read allow-list (`wiki/` minus traces, `docs/` minus `docs/evaluation/retrieval/`,
+  `eval/`, four root files) bounds every path the resolver may return.
+- Instruments: DEV items are referenced by index or stratum only; no query text in any committed
+  file, test or log. The 50-item instrument is RETIRED (measure, never gate).
+- Never rebuild the live index to experiment: use a throwaway `ZURVAN_ROOT` copy.
+
+## 4. Approaches considered
+
+| | Approach | Trade-off |
+|---|---|---|
+| A | Whole canonical Z3 at once: request context, resolver, rules + learned router, trigram table, multi-route fusion, Python and Rust together | Largest value on paper; trigram cost unmeasured (the index is already 1.95 GB), a learned router with no training data, and a Rust/Python parity change in the same step — three unmeasured changes in one measurement |
+| B | **Chosen (Claude's call):** Python reference planner ABOVE the unchanged hybrid engine; resolver + rules router + exact lanes on the existing index; trigram as a separately declared experiment; Rust port and MCP switch as Z3b | One change per measurement; semantic queries provably unchanged; ships value for exact/path/hash/error/code at once; agents (who use the Rust MCP server) benefit only after Z3b |
+| C | Resolver only (gap hunt's "cheapest first slice") | Deterministic and tiny, but leaves error strings, code symbols and partial paths on the word-bag path, which is where the structure loss is |
+
+B was chosen because it is the smallest slice that tests the whole planner idea end to end while
+keeping the semantic route identical, and because its measurement is clean: only routed queries
+can move.
+
+## 5. Design
+
+### 5.1 `RequestContext` (`scripts/request_context.py`)
+
+Frozen dataclass: `caller` (str), `capabilities` (frozenset, default `{"READ"}`),
+`allowed_projects` (frozenset of registry slugs), `allowed_vaults` (default `{"default"}`),
+`allowed_privacy_classes` (default `{"private"}`), `temporal_scope` (None), `provenance_scope`
+(None). `narrow(**fields)` returns a new context whose sets are subsets; any widening raises
+`ScopeWidening`. `digest()` is the sha256 of a canonical JSON form (for traces).
+
+Enforcement in Z3a is at store granularity, because one index covers one store:
+- `for_home(caller)` builds the default context: the home project only.
+- Every lane is a function `(ctx, query) -> candidates` and opens a store only through
+  `scope.open_store(ctx, project)`, which refuses (`OUT_OF_SCOPE`) a project not in
+  `allowed_projects` before any file is opened.
+- A vault or privacy class other than the defaults is refused (`UNSUPPORTED_SCOPE`): the registry
+  carries no such metadata yet, so the only honest answer is to fail closed (decision recorded in
+  the registry later, not invented here).
+- Federation (`project search-all`) builds its context from the registry and passes it through;
+  it is not otherwise changed in Z3a.
+
+### 5.2 Rules-first router (`scripts/query_router.py`)
+
+`route(query) -> Route(query_class, keys, literal, rules_fired)`. Pure, deterministic, no I/O. Rules
+run in this order; the first that fires sets the class:
+
+| # | Rule | Class | Example shape (synthetic) |
+|---|---|---|---|
+| 1 | `clm_` + 16 hex, or legacy `claim-` + 8 hex | `exact_identifier` (claim) | `clm_0123456789abcdef` |
+| 2 | trace id `trace-YYYYMMDDTHHMMSSZ-…` | `literal` (no resolver in Z3a: traces are outside the read allow-list and the graded corpus) | |
+| 3 | 64 hex, or a run of ≥12 hex with at least one letter a-f and one digit | `hash` | |
+| 4 | a token containing `/` or ending in a known file extension | `path` | `scripts/foo.py` |
+| 5 | a double-quoted or backticked span | `error_string` if it looks like an error (rule 6), else `literal` | |
+| 6 | error shape: `Error`/`Exception`/`Traceback`/`error:`/`failed`, an `ALL_CAPS_WITH_UNDERSCORES` code of ≥2 parts, or `exit code N` | `error_string` | `SUITE_RENEWAL_REQUIRED` |
+| 7 | code shape: `snake_case` with `_`, `camelCase`/`PascalCase` with an inner capital, `a.b(` / `a::b`, or a `--flag` | `code` | `search_hybrid` |
+| 8 | a single token that equals an existing decision slug (file present) | `exact_identifier` (decision) | |
+| 9 | otherwise | `semantic` | |
+
+The router records every rule that fired (not only the first) so misroutes can be audited.
+Rule order and patterns are Claude's call and are what the measurement tests; changing a rule
+after the baseline is a new measurement.
+
+### 5.3 Direct resolver (`scripts/direct_resolver.py`)
+
+`resolve(ctx, view, route) -> Resolution(status, hits)` for `exact_identifier` and `hash`.
+**One data source (Claude's call, builder check Q1/Q2):** the resolver reads only the page files of
+a `StoreView` — the live store root, or a measurement snapshot's frozen `wiki/` — so a measurement
+resolves against the same bytes the frozen index was built from, and production and measurement
+share one code path. Claim pages are generated from the claim ledger, so their front matter is the
+ledger's rendering.
+- claim id → the `wiki/claims/*.md` page whose front matter `claim_id` or `legacy_id` matches; its
+  `status` is reported, so a superseded or retracted claim is never presented as current.
+- decision slug → `wiki/decisions/<slug>.md` if present.
+- hash → the `wiki/sources/*.md` page whose front matter `hash:` equals the full sha256, or starts
+  with a prefix of ≥12 hex; two or more matches → `ambiguous`, listing up to 10.
+- The claim-id and hash maps are built lazily once per process per view, from front matter only
+  (the first block of each page), and rebuilt when the directory's mtime changes.
+- Every returned path must pass the MCP read allow-list; one that does not is dropped and counted.
+- A well-formed key that matches nothing → `not_found`. Malformed keys never reach the resolver.
+- The hit's chunks come from the index (`chunks` rows with that `source_path`, in rowid order).
+- Out-of-scope: the resolver reads only the stores `ctx` allows.
+
+### 5.4 Planner (`scripts/query_planner.py`)
+
+`plan_search(ctx, query, *, limit, hybrid=True, intent=None) -> PlanResult(status, results,
+route, timings, policy_id)`:
+
+1. `intent` (optional, CLI `search --plan --intent`; nothing in DEV passes it): `None` or
+   `exact_lookup`/`semantic_lookup`/`code_lookup` route normally. `temporal_state`,
+   `contradiction`, `provenance`, `decision_rationale`, `cross_project`, `global_synthesis` and
+   `multi_hop_investigation` return `unsupported` with the missing subsystem named — Z3a builds no
+   lane for them, so routing them normally would pretend (Claude's call, builder check Q6). Any
+   other value is a `BAD_INTENT` refusal.
+2. `route = route(query)`.
+3. `semantic` → return `search_hybrid(...)` unchanged, `policy_id = weighted_sum_v1_kw0.2`.
+4. Otherwise build tiers, de-duplicated by `chunk_id` in tier order, canonical tie order inside a
+   tier (`score DESC, chunk_id ASC`):
+   - T0 resolver hits (chunks of the resolved page, page order);
+   - T1 exact lane: an FTS5 phrase query on `chunks_fts` for the literal/symbol/error span (one
+     quoted phrase, `"` doubled; bm25 order, at most 200 candidates), then **literal verification**:
+     keep only chunks whose raw `text` or `heading` contains the literal itself, case-insensitively,
+     punctuation included; at most 50 kept. A literal with no letter or digit, or shorter than 3
+     characters, skips T1. For `path`: an exact store-relative page path is a T0 hit; a path that
+     is the tail of exactly one indexed page path is a T0 hit; several tails or a basename
+     substring give T1 pages (at most 10, shortest path first). Paths come from the view's page
+     list, never from a `LIKE` scan of `chunks`;
+   - T2 the unchanged hybrid result for the original query, as fill.
+   `policy_id = routed_tiers_v1`. Scores: T0 chunks carry 1.0, T1 chunks 0.99, T2 their own
+   hybrid score; order is tier order regardless of score. `status = not_found` only when the
+   class is an exact key and the resolver says so; T1/T2 still return what they find, flagged
+   non-authoritative.
+5. Semantic-lane failure: for a `semantic`-class query the exception propagates unchanged (G1
+   identity). For a routed query, T2 is dropped and `status = degraded`; T0/T1 need no embeddings.
+   No keyword-only fallback is added (`hybrid_search.py` stays unchanged).
+
+### 5.5 Trace and latency
+
+New event `retrieval.plan` (allowed in `trace_schema.py`): `query_class`, `rules_fired`, `lanes`,
+`resolver` (`hit`/`miss`/`ambiguous`/`n/a`), `status`, `scope_digest`, `policy_id`, per-lane
+timings. Summary mode records no query text (as today). Out-of-scope stores never appear because
+they are never opened. Latency is recorded per lane and aggregated by `query_class` in the eval
+report.
+
+### 5.6 Measurement (pre-declared, before any candidate number is seen)
+
+Instrument: DEV (`~/.zurvan/instruments/z1-dev.jsonl`, 203 items, 16 strata) through
+`client_dev(..., search=...)`, which already grades per stratum with the sealed grader. Baseline =
+today's `search_hybrid`; candidate = `plan_search` with the home context. Both run against ONE
+coherent measurement snapshot (`measurement_snapshot.py --require wiki,search`): the snapshot's
+`search.sqlite` and its frozen `wiki/` are the index, the `StoreView` and the graded corpus.
+Candidate T2 reuses the baseline's hybrid result for the same query (identical by G1), so each
+item is embedded and scanned once.
+
+The DEV adapter maps `PlanResult` to grader rows: `status = not_found` → no rows (an abstention);
+otherwise the tier-ordered chunks → pages. `not_found` correctness is also computed directly from
+`PlanResult.status` in `eval_planner.py`.
+
+**Authoring discipline (Claude's call, builder check Q3):** router rules are written from this
+document's rule shapes, the stratum names and synthetic examples only — no DEV query text is read
+while writing them. The rules are frozen and committed before the first candidate run. If a gate
+fails, at most ONE revision is allowed, declared in CHANGELOG as a new measurement (Z3a-2) before it
+runs, and both results are reported. Note the −0.05 per-stratum margin is smaller than one item
+(about 1/13 = 0.077), so G2 in practice means no critical stratum may lose an item.
+
+Gate for Z3a (development, not promotion):
+- **G1** every DEV item routed `semantic` returns results identical to the baseline (ids, order).
+- **G2** critical strata `exact_identifier`, `path`, `hash`, `error_string`, `code`: Recall@10 of
+  each ≥ baseline − 0.05 (the committed closure-baseline margin), and their combined Recall@10 ≥
+  baseline.
+- **G3** overall Recall@10 ≥ baseline − 0.02 and MRR ≥ baseline − 0.02.
+- **G4** two-store sentinel test: a store outside `allowed_projects` is never opened; its sentinel
+  chunk is in no candidate pool, result or trace.
+- **G5** latency p50/p95 by `query_class` recorded for the planner's own work (routing, resolver,
+  T1) separately from T2. The planner's own work stays under 500 ms p95 warm for every routed class
+  (a ceiling, not a target). T2 is today's hybrid call, unchanged, and is reported, not gated.
+- Also reported, not gating: misroutes (a `semantic`-stratum item routed elsewhere, by index),
+  `not_found` correctness on the `not_found` stratum for exact-key items, the retired 50-item
+  instrument before/after (regression record only).
+
+A failed gate is reported as failed and the router/lane change is not merged as default. Promotion
+(non-inferiority on a sealed HOLDOUT) is out of Z3a: it needs a newly sealed suite.
+
+### 5.7 Trigram experiment (Z3a-T, separate measurement)
+
+Only after §5.6 passes. On a throwaway copy of the store, add `chunks_tri` (FTS5 external-content on
+`chunks`, columns `heading`, `text`, `source_path`, `tokenize='trigram'`, `case_sensitive 0`,
+`remove_diacritics 0` so LIKE/GLOB stay accelerated — sqlite.org/fts5.html). Measure index growth,
+rebuild time, and DEV critical strata with T1 = phrase + trigram vs phrase only. Decision rule,
+declared now: adopt trigram only if combined critical-strata Recall@10 improves by ≥0.03 with no
+critical stratum worse, index growth ≤1.0 GB, and routed p95 stays within G5. Otherwise record it as
+measured and not adopted. Queries shorter than 3 characters never go to trigram (it matches nothing
+below 3 characters); they stay on the phrase lane or the resolver.
+
+## 6. Gauntlet findings (dry run, 13 Dec 2026, live store read-only)
+
+| Probe | Result | Effect on the design |
+|---|---|---|
+| Phrase query on `chunks_fts` for an identifier, a script path, an error code, a claim id and a class name | 1–77 hits each in 10–20 ms; every literal-substring hit was among them | T1 on the existing index is viable; no trigram needed for whole tokens |
+| The same literals as a substring scan over `chunks.text` | 10–17 s each (full scan) | Literal verification runs only on ≤200 phrase candidates, never as a scan |
+| `LIKE` over `chunks.source_path` | 10 s, 0 hits (code files are not indexed; pages are) | Path resolution uses the view's page list (§5.4) |
+| Phrase quoting of hostile input (`::`, `--require`, `AND`, `NEAR(a b)`, `*`, empty, Persian) | No errors; punctuation is dropped by the word tokenizer (`--require` matched 30,577 chunks) | Literal verification is required; alnum-free and <3-char literals skip T1 |
+| `search_hybrid`, Python, live index | 43 s cold, 19 s warm per query on this machine | G5 gates only the planner's own lanes; DEV costs about 203 × 19 s ≈ 65 min, run once, with T2 reused for the candidate |
+| Coherent `measurement_snapshot.capture(required=("wiki","search"))` | 22 s; contains `wiki/`, `docs/`, root files and `search.sqlite`; all 16,714 indexed paths are in the graded corpus (16,781 pages) | The snapshot is the index, the `StoreView` and the corpus for §5.6 |
+
+## 7. Delivery and files
+
+New: `scripts/request_context.py`, `scripts/query_router.py`, `scripts/direct_resolver.py`,
+`scripts/query_planner.py`, `scripts/eval_planner.py` (DEV baseline vs candidate, per-stratum and
+per-class latency, no query text in output); tests for each, plus the sentinel scope test and a
+"semantic route is byte-identical" property test.
+Changed: `scripts/trace_schema.py` (new event), `scripts/cli.py` (`search --plan`, `eval planner`),
+`scripts/context_export.py` (optional planner path for the CLI only; default unchanged).
+Unchanged: `hybrid_search.py`, `fusion_policy.py`, the Rust server, MCP tool schemas, the sealed
+adapter.
+
+## 8. Left to the builder
+
+Exact regexes within the rule shapes of §5.2; the per-lane result cap (default 50 per tier);
+how chunks of a resolved page are chosen (all chunks of the page, in order, capped by `limit`);
+CLI output format for `search --plan`.
+
+## 9. Z3b (next, not this document's scope)
+
+Port router, resolver and planner to Rust; extend `mcp_parity.py` with exact/path/hash/error/code
+cases; switch `zurvan_search` to the planner behind the parity gate; extend the MCP result with
+`status` and route (structured content per MCP 2025-06-18). Then a newly sealed suite for promotion.
