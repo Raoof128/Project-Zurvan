@@ -3,6 +3,60 @@
 Older `AGENTS.md` change entries, moved here verbatim on 2026-07-04 to keep the
 constraints file small. Newest entries live in [../AGENTS.md](../AGENTS.md).
 
+### 2026-12-13b (Australia/Sydney) — Z3a query planner built opt-in (`search --plan`); its development gate FAILED twice and it is not the default
+
+Raouf:
+- **Scope:** Raouf asked for the next stage ("search all 2026 docs and gap hunt and go"; "gauntlet it, if it survives go to inline implementation"; "fix all and finish"). Research: code recon of both engines, a gap hunt of the store's 2026 record, and current web sources. Design `docs/superpowers/specs/2026-12-13-z3a-query-planner-design.md` went through a builder check and a dry-run gauntlet, then the plan `docs/superpowers/plans/2026-12-13-z3a-query-planner.md` was built test-first on branch `z3a-planner`.
+- **Built (Python reference only):**
+  - `RequestContext`: immutable and narrow-only. READ is required. Vaults and privacy classes other than the defaults are refused (`UNSUPPORTED_SCOPE`). Stores open only through `open_store`.
+  - A rules-first router covering claim ids, trace ids, hashes, paths, quoted spans, error shapes and code shapes.
+  - A direct resolver over a store view's page files: claim ids (status re-read from the page), decision slugs, and source hashes (full or a prefix of 12 or more).
+  - A literal-verified exact lane on the existing word index. The phrase candidates are re-checked against the raw text, because the tokenizer drops punctuation (`--require` matched 30,577 chunks).
+  - The planner: T0 resolver, T1 exact lane, T2 the unchanged hybrid fill. Statuses are `ok`, `not_found`, `not_current`, `degraded` and `unsupported`.
+  - A `retrieval.plan` trace event with no query text, `zurvan search --plan [--intent] [--trace] [--explain]`, and `zurvan eval planner`.
+  - Unchanged: `hybrid_search.py`, fusion, federation, the Rust server, MCP and the sealed adapter.
+- **Gauntlet findings that changed the design:**
+  - A `LIKE` scan of `source_path` took 10 s and found nothing, so paths resolve against the page list.
+  - `chunks` has no `source_path` index (7.4 s per lookup), so a path-to-rowid map is built once per index generation.
+  - Python hybrid search runs 19 s per query warm, so G5 gates only the planner's own work.
+- **Measurement (DEV, 203 items, coherent snapshot at revision 4472, every target present).**
+  - **Z3a-1** (frozen `2befb55`):
+    - G1 PASS, G2 FAIL, G3 FAIL, G4 PASS, G5 PASS.
+    - Code R@10 1.000 → 0.833 and error_string 0.923 → 0.769. Overall R@10 0.822 → 0.778, MRR 0.730 → 0.670.
+    - The router sent ordinary questions to `code`, and the exact lane displaced right answers.
+  - The final whole-branch review found:
+    - one critical defect: non-current claims could return through the routed lanes;
+    - seven important ones: allow-list, stale status, router misroutes, no trace event, T0 hogging, a circular identity check, and failures read as `ok`.
+    - They were fixed test-first in `75c24d8`. That fix pass was declared in the spec as **Z3a-2** before it ran, as the one revision §5.6 allows.
+  - **Z3a-2:**
+    - G1 PASS (no identity violations, no misroutes), G3 PASS (R@10 0.822 → 0.822, MRR 0.730 → 0.729), G4 PASS.
+    - **G2 FAIL:** error_string 0.923 → 0.769. DEV items 49 and 50 fell out of the top 10 because T1 literal hits filled the slots. Path rose 0.846 → 1.000, code, exact_identifier and hash were unchanged, and the combined critical score stayed 51/64.
+    - **G5 FAIL:** path p95 26,054 ms. `path_hits` re-ran the allow-list over 16,781 pages on every query.
+    - False `not_found` results fell from 9 to 0.
+  - Reports (0600, private): `~/.zurvan/reports/z3a-dev-2026-12-13.json` and `~/.zurvan/reports/z3a-2-dev-2026-12-13.json`.
+- **After the measurements:**
+  - The G5 cause is fixed (`85ad380`): the allow-listed list is cached per generation, and warm path lookups take 10 ms. This is verified by test and timing and **not re-gated**: Z3a-2 stays a G5 failure.
+  - Four further review minors that cannot change a DEV row were fixed (`9366581`).
+  - Per the spec, a failed gate means the planner is **not the default**. It ships as the opt-in `search --plan` only.
+- **Files:**
+  - New in `scripts/`: `request_context.py`, `query_router.py`, `direct_resolver.py`, `exact_lane.py`, `query_planner.py`, `eval_planner.py`.
+  - Changed in `scripts/`: `cli.py`, `context_export.py` (an optional `extra_events` on the trace writer) and `trace_schema.py` (`retrieval.plan`).
+  - Tests: `tests/test_{request_context,query_router,direct_resolver,exact_lane,query_planner,z3a_scope_sentinel,eval_planner,cli_search_plan}.py`, plus `test_z2_writers.py`, which now reviews `direct_resolver.py` as a read-only reader of `wiki/claims`.
+  - Docs: the spec and the plan.
+- **Verification:**
+  - All Z3a tests (137) pass.
+  - Full suite in the worktree: 4,200 passed, 23 failed. Of those, 21 also fail on the pre-Z3a base in a clean worktree (no `wiki/` and no Boundary store), 1 is the new plan's `plan_integrity` case for the same reason, and 1 (`test_only_renderer_writes_wiki_claims`) was a real regression, fixed.
+  - Full suite on `main` at `0fe8e53` with the live store: **4264 passed, 8 skipped, 1 error** (59:56). The error is the session-scoped live-index guard in `tests/conftest.py`, reported at the teardown of the last test (`test_z3a_scope_sentinel.py::test_in_scope_results_and_event_carry_no_sentinel`). It is not a suite write: `data/search.sqlite`'s `index_meta` shows a normal rebuild by another session (snapshot `rebuild_search-20261213T084316930506Z-52056`, provider `sentence_transformers`, built from revision 4475, published 19:49 AEDT) after that session's `h_rent` notes (revisions 4472-4475) landed mid-run. That file re-run alone with the other Z3a tests and `test_z2_writers.py`: **153 passed**. `boundary audit`: 5 of 688 blocked (the known frozen files).
+  - A mutation check: with the scope check removed, the sentinel test fails 5 of 5.
+- **Follow-ups:**
+  1. Error strings: cap T1's share of the slots, or require the literal to be most of the query. Any such change is a new declared measurement (Z3a-3 does not exist; it is the next stage's).
+  2. Fixed T0/T1 scores stop routed items from ever abstaining (M8).
+  3. A `source_path` index belongs to Z3b (cold CLI cost is 7 s for the page map and 11 s for the allowed list).
+  4. Z3b: port to Rust under the parity gate, then MCP.
+  5. Trigram (Z3a-T) is not run: §5.7 runs only after §5.6 passes.
+  6. Promotion needs a newly sealed suite.
+  7. Rotate the sudo password.
+
 ### 2026-12-13 (Australia/Sydney) — Release close-out: tested MCP server installed, Z1b closed on the live broker, store follow-ups cleared
 
 Raouf:
