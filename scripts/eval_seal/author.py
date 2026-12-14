@@ -473,6 +473,106 @@ class _Audit:
             _author_write_new(self.dir / ("%04d-%s.%s.txt" % (self.n, role, kind)), body.encode("utf-8"), 0o600)
 
 
+# ------------------------------------------------------------------------------------------- resuming
+# 2026-12-14: a sealed draft is hundreds of model calls over hours, and one that stops (a spent usage limit, a
+# network loss) used to discard every completed call. Each run already keeps every prompt and reply in order
+# (_Audit). A new run in the same workspace replays the longest such record whose run identity (models, corpus
+# digest, prompt digest) matches exactly, in order, prompt by prompt; the first prompt that differs ends the replay
+# for good and every later call is live. Drafting is deterministic given the replies (ids never enter a prompt),
+# so a full replay reproduces the stopped run's state exactly. The record is the drafting identity's own file.
+AUTHOR_REPLAY_SCHEMA = "zurvan.z1b.draft-run.v1"
+_AUTHOR_REPLAY_MAX_FILE = 8 * 1024 * 1024
+
+
+def _author_run_identity(models, corpus_sha256, rubric, templates) -> dict:
+    return {"schema": AUTHOR_REPLAY_SCHEMA, "models": dict(models), "corpus_sha256": corpus_sha256,
+            "prompt_sha256": author_prompt_digest(rubric, templates)}
+
+
+def _author_read_small(path):
+    """A regular, non-symlinked file of at most _AUTHOR_REPLAY_MAX_FILE bytes, or None."""
+    try:
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > _AUTHOR_REPLAY_MAX_FILE:
+            return None
+        chunks, left = [], st.st_size + 1
+        while left > 0:
+            b = os.read(fd, left)
+            if not b:
+                break
+            chunks.append(b)
+            left -= len(b)
+        data = b"".join(chunks)
+        return data if len(data) <= _AUTHOR_REPLAY_MAX_FILE else None
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _author_recorded_calls(run_dir: Path) -> list:
+    """(role, prompt, output) for calls 1..n while both files of each call are present and readable."""
+    calls, n = [], 1
+    while True:
+        roles = [r for r in AUTHOR_ROLES if os.path.lexists(str(run_dir / ("%04d-%s.prompt.txt" % (n, r))))]
+        if len(roles) != 1:
+            return calls
+        prompt = _author_read_small(run_dir / ("%04d-%s.prompt.txt" % (n, roles[0])))
+        out = _author_read_small(run_dir / ("%04d-%s.out.txt" % (n, roles[0])))
+        if prompt is None or out is None:
+            return calls
+        try:
+            calls.append((roles[0], prompt.decode("utf-8"), out.decode("utf-8")))
+        except UnicodeDecodeError:
+            return calls
+        n += 1
+
+
+def author_replay_log(authoring_dir, identity, *, exclude=None) -> list:
+    """The longest complete call record among earlier runs in `authoring_dir` whose identity file matches."""
+    root = Path(authoring_dir)
+    try:
+        names = sorted(os.listdir(str(root)))
+    except OSError:
+        return []
+    best = []
+    for name in names:
+        run_dir = root / name
+        if name == exclude or os.path.islink(str(run_dir)) or not run_dir.is_dir():
+            continue
+        meta = _author_read_small(root / (name + ".json"))
+        try:
+            if meta is None or json.loads(meta.decode("utf-8")) != identity:
+                continue
+        except (ValueError, UnicodeDecodeError):
+            continue
+        calls = _author_recorded_calls(run_dir)
+        if len(calls) > len(best):
+            best = calls
+    return best
+
+
+class _AuthorReplay:
+    """A ModelRunner that answers from a recorded call sequence while the prompts match, then goes live."""
+
+    def __init__(self, runner, log):
+        self.runner, self.log, self.i, self.live, self.replayed = runner, list(log), 0, not log, 0
+
+    def __call__(self, role, model, prompt, *, cwd):
+        if not self.live:
+            if self.i < len(self.log) and self.log[self.i][0] == role and self.log[self.i][1] == prompt:
+                out = self.log[self.i][2]
+                self.i += 1
+                self.replayed += 1
+                return out
+            self.live = True
+        return self.runner(role, model, prompt, cwd=cwd)
+
+
 def _author_private_dir(path: Path) -> None:
     missing = []
     p = Path(path)
@@ -591,7 +691,15 @@ def author_suite(spec, rubric, dev_items, corpus_dir, runner, models, *, seed, t
     templates = _author_check_templates(templates)
     corpus_dir = Path(corpus_dir)
     pages = author_corpus_pages(corpus_dir)
+    corpus_sha = author_corpus_sha256(corpus_dir)
     audit = _Audit(audit_dir)
+    runner = _AuthorReplay(runner, [])
+    if audit_dir is not None:
+        audit_dir = Path(audit_dir)
+        identity = _author_run_identity(models, corpus_sha, rubric, templates)
+        runner = _AuthorReplay(runner.runner, author_replay_log(audit_dir.parent, identity, exclude=audit_dir.name))
+        _author_write_new(audit_dir.parent / (audit_dir.name + ".json"),
+                          json.dumps(identity, sort_keys=True).encode("utf-8"), 0o600)
     counts = {r: 0 for r in AUTHOR_REJECT_REASONS}
 
     def draft(entry):
@@ -667,8 +775,9 @@ def author_suite(spec, rubric, dev_items, corpus_dir, runner, models, *, seed, t
     return {
         "holdout": holdout, "reserve": reserve, "short": short, "rejected": counts, "accepted": len(accepted),
         "coverage": cov, "models": dict(models), "prompt_sha256": author_prompt_digest(rubric, templates),
-        "corpus_sha256": author_corpus_sha256(corpus_dir), "dev_sha256": dev_sha256,
+        "corpus_sha256": corpus_sha, "dev_sha256": dev_sha256,
         "strata_counts": {"holdout": cov["holdout"], "reserve": cov["reserve"]},
+        "replayed": runner.replayed,
     }
 
 
@@ -836,9 +945,10 @@ def author_age_encrypt(paths):
     return encrypt
 
 
-def _author_errors_log(paths, text: str) -> None:
+def _author_errors_log(paths, text: str, directory=None) -> None:
+    """Into `directory` when given (the draft phase: zurvanauthor cannot write the eval home's runs/)."""
     try:
-        runs = Path(paths.runs_dir)
+        runs = Path(directory) if directory is not None else Path(paths.runs_dir)
         if not runs.exists():
             _author_private_dir(runs)
         fd = os.open(str(runs / "errors.log"), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
@@ -922,10 +1032,12 @@ def author_draft_main(argv, *, paths=None, runner=None, now=None):
     encrypt or sign; a corpus prompt-injection that tells it to read keys/ hits EACCES (OS-enforced).
     stdout: aggregate counts only. Exit 0 full / 1 short / 2 refusal / 3 internal."""
     paths = paths if paths is not None else SealPaths.real()
+    workspace = None
     try:
         args = _author_parse(list(argv))
         if "workspace" not in args:
             raise SealRefusal("BAD_ARGS")
+        workspace = args["workspace"]
         models = {role: args.get(role + "-model", AUTHOR_DEFAULT_MODELS[role]) for role in AUTHOR_ROLES}
         if models["reviewer"] == models["author"]:
             raise SealRefusal("BAD_ARGS")
@@ -940,16 +1052,17 @@ def author_draft_main(argv, *, paths=None, runner=None, now=None):
         audit = Path(args["workspace"]) / "authoring" / secrets.token_hex(8)  # plaintext, author-owned
         bundle = author_suite(spec, rubric, dev_items, Path(paths.corpus_dir), runner, models, seed=seed,
                               templates=templates, dev_sha256=dev_sha, audit_dir=audit)
+        replayed = bundle.pop("replayed")
         author_write_bundle(bundle, args["workspace"])
         sys.stdout.write(json.dumps({"coverage": bundle["coverage"], "rejected": bundle["rejected"],
-                                     "accepted": bundle["accepted"]}, sort_keys=True) + "\n")
+                                     "accepted": bundle["accepted"], "replayed": replayed}, sort_keys=True) + "\n")
         sys.stdout.flush()
         return 0 if bundle["coverage"]["ok"] else 1
     except SealRefusal as exc:
         _author_emit_refusal(exc.code)
         return 2
     except Exception:  # noqa: BLE001
-        _author_errors_log(paths, traceback.format_exc())
+        _author_errors_log(paths, traceback.format_exc(), directory=workspace)
         _author_emit_refusal("INTERNAL")
         return 3
 

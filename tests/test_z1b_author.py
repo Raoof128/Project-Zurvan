@@ -954,8 +954,11 @@ def test_t15_author_main_keeps_prompts_and_raw_outputs_only_under_the_eval_home_
     # Rev 3 #2: the plaintext author audit lives in the zurvanauthor WORKSPACE (author-owned), not the
     # eval home. The draft identity never writes under the key owner's home.
     runs = tmp_path / "author-ws" / "authoring"
-    dirs = list(runs.iterdir())
+    dirs = [d for d in runs.iterdir() if d.is_dir()]
     assert len(dirs) == 1 and _t15_modes(dirs[0]) == 0o700 and _t15_modes(runs) == 0o700
+    # beside it, the run's identity (models + digests, no model text) that a resumed draft matches against
+    assert [f.name for f in runs.iterdir() if not f.is_dir()] == [dirs[0].name + ".json"]
+    assert _t15_modes(runs / (dirs[0].name + ".json")) == 0o600
     files = list(dirs[0].iterdir())
     assert len(files) == 2 * len(fk.calls) and all(_t15_modes(f) == 0o600 for f in files)
     for f in (sealed_store.holdout_age(paths), sealed_store.reserve_age(paths),
@@ -1015,8 +1018,11 @@ def test_t15_author_main_internal_errors_go_to_the_sealed_log_not_the_streams(tm
     cap = capsys.readouterr()
     assert rc == 3 and cap.err == "" and json.loads(cap.out) == {"ok": False, "code": "INTERNAL"}
     assert "SENTINEL" not in cap.out
-    log = paths.runs_dir / "errors.log"
+    # 2026-12-14: the draft runs as zurvanauthor, which cannot write the eval home's runs/ (Rev 3 #2), so its
+    # traceback goes to its own workspace; the old runs/ path silently dropped it in production.
+    log = tmp_path / "author-ws" / "errors.log"
     assert log.is_file() and _t15_modes(log) == 0o600 and b"SENTINEL-EXC-TEXT" in log.read_bytes()
+    assert not (paths.runs_dir / "errors.log").exists()
     assert not sealed_store.holdout_age(paths).exists() and not sealed_store.manifest(paths).exists()
 
 
@@ -1303,3 +1309,126 @@ def test_t15_suite_rejects_corpus_quotes_and_accepts_nothing_the_scanner_would_b
 
 def test_t15_corpus_quote_is_a_named_rejection_reason():
     assert "corpus_quote" in A.AUTHOR_REJECT_REASONS
+
+
+# ---- resumable drafting (2026-12-14): a stopped draft replays its recorded calls instead of paying again ----
+
+class _T15Stop(Exception):
+    pass
+
+
+def _t15_stopping(fake, after):
+    """Wraps a fake runner so that the call after `after` successful calls fails like a spent usage limit."""
+    def run(role, model, prompt, *, cwd):
+        if len(fake.calls) >= after:
+            raise SealRefusal("INTERNAL")
+        return fake(role, model, prompt, cwd=cwd)
+    return run
+
+
+def test_t15_a_stopped_draft_resumes_from_its_recorded_calls_and_matches_an_uninterrupted_run(tmp_path):
+    corpus = _t15_corpus(tmp_path)
+    ws = tmp_path / "ws" / "authoring"
+    whole = _T15Fake(_t15_world(20))
+    full = A.author_suite(SPEC, RUBRIC, [], corpus, whole, MODELS, seed=7, templates=TEMPLATES, dev_sha256="d" * 64)
+    first = _T15Fake(_t15_world(20))
+    with pytest.raises(SealRefusal):
+        A.author_suite(SPEC, RUBRIC, [], corpus, _t15_stopping(first, 100), MODELS, seed=7, templates=TEMPLATES,
+                       dev_sha256="d" * 64, audit_dir=ws / "run1")
+    assert len(first.calls) == 100
+    second = _T15Fake(_t15_world(20))
+    bundle = A.author_suite(SPEC, RUBRIC, [], corpus, second, MODELS, seed=7, templates=TEMPLATES,
+                            dev_sha256="d" * 64, audit_dir=ws / "run2")
+    total = 100 + len(second.calls)
+    assert bundle["replayed"] == 100
+    assert total == bundle["replayed"] + len(second.calls)
+    # drafting is deterministic given the replies: the resumed run sends exactly the uninterrupted run's
+    # remaining prompts (selection itself is seeded over random ids, so the chosen items are not compared)
+    assert [c[:3] for c in second.calls] == [c[:3] for c in whole.calls[100:]]
+    assert bundle["rejected"] == full["rejected"] and bundle["accepted"] == full["accepted"]
+    # the resumed run's own record is complete, so a third stop-and-resume can replay all of it
+    assert len(list((ws / "run2").glob("*.out.txt"))) == total
+
+
+def test_t15_resume_chains_across_two_stops(tmp_path):
+    corpus = _t15_corpus(tmp_path)
+    ws = tmp_path / "ws" / "authoring"
+    for name, after in (("run1", 60), ("run2", 150)):
+        fake = _T15Fake(_t15_world(20))
+        with pytest.raises(SealRefusal):
+            A.author_suite(SPEC, RUBRIC, [], corpus, _t15_stopping(fake, after), MODELS, seed=7,
+                           templates=TEMPLATES, dev_sha256="d" * 64, audit_dir=ws / name)
+    last = _T15Fake(_t15_world(20))
+    bundle = A.author_suite(SPEC, RUBRIC, [], corpus, last, MODELS, seed=7, templates=TEMPLATES,
+                            dev_sha256="d" * 64, audit_dir=ws / "run3")
+    assert bundle["replayed"] == 60 + 150
+
+
+def test_t15_no_replay_when_the_models_differ(tmp_path):
+    corpus = _t15_corpus(tmp_path)
+    ws = tmp_path / "ws" / "authoring"
+    with pytest.raises(SealRefusal):
+        A.author_suite(SPEC, RUBRIC, [], corpus, _t15_stopping(_T15Fake(_t15_world(20)), 50), MODELS, seed=7,
+                       templates=TEMPLATES, dev_sha256="d" * 64, audit_dir=ws / "run1")
+    other = dict(MODELS, author="claude-opus-other")
+    fake = _T15Fake(_t15_world(20))
+    bundle = A.author_suite(SPEC, RUBRIC, [], corpus, fake, other, seed=7, templates=TEMPLATES,
+                            dev_sha256="d" * 64, audit_dir=ws / "run2")
+    assert bundle["replayed"] == 0 and fake.calls[0][0] == "author"
+
+
+def test_t15_no_replay_when_the_corpus_changed(tmp_path):
+    corpus = _t15_corpus(tmp_path)
+    ws = tmp_path / "ws" / "authoring"
+    with pytest.raises(SealRefusal):
+        A.author_suite(SPEC, RUBRIC, [], corpus, _t15_stopping(_T15Fake(_t15_world(20)), 50), MODELS, seed=7,
+                       templates=TEMPLATES, dev_sha256="d" * 64, audit_dir=ws / "run1")
+    page = sorted(p for p in corpus.rglob("*.md"))[0]
+    page.write_text(page.read_text() + "\nedited\n")
+    bundle = A.author_suite(SPEC, RUBRIC, [], corpus, _T15Fake(_t15_world(20)), MODELS, seed=7,
+                            templates=TEMPLATES, dev_sha256="d" * 64, audit_dir=ws / "run2")
+    assert bundle["replayed"] == 0
+
+
+def test_t15_replay_stops_at_the_first_prompt_that_differs_and_goes_live(tmp_path):
+    corpus = _t15_corpus(tmp_path)
+    ws = tmp_path / "ws" / "authoring"
+    with pytest.raises(SealRefusal):
+        A.author_suite(SPEC, RUBRIC, [], corpus, _t15_stopping(_T15Fake(_t15_world(20)), 80), MODELS, seed=7,
+                       templates=TEMPLATES, dev_sha256="d" * 64, audit_dir=ws / "run1")
+    (ws / "run1" / "0031-resolver.prompt.txt").write_text("a prompt this run will never send")
+    fake = _T15Fake(_t15_world(20))
+    bundle = A.author_suite(SPEC, RUBRIC, [], corpus, fake, MODELS, seed=7, templates=TEMPLATES,
+                            dev_sha256="d" * 64, audit_dir=ws / "run2")
+    assert bundle["replayed"] == 30
+
+
+def test_t15_replay_ignores_a_half_written_last_call_and_symlinks(tmp_path):
+    corpus = _t15_corpus(tmp_path)
+    ws = tmp_path / "ws" / "authoring"
+    with pytest.raises(SealRefusal):
+        A.author_suite(SPEC, RUBRIC, [], corpus, _t15_stopping(_T15Fake(_t15_world(20)), 40), MODELS, seed=7,
+                       templates=TEMPLATES, dev_sha256="d" * 64, audit_dir=ws / "run1")
+    (ws / "run1" / "0040-resolver.out.txt").unlink()            # a crash between the two writes of call 40
+    os.symlink(str(ws / "run1"), str(ws / "linked"))
+    (ws / "linked.json").write_bytes((ws / "run1.json").read_bytes())
+    bundle = A.author_suite(SPEC, RUBRIC, [], corpus, _T15Fake(_t15_world(20)), MODELS, seed=7,
+                            templates=TEMPLATES, dev_sha256="d" * 64, audit_dir=ws / "run2")
+    assert bundle["replayed"] == 39
+
+
+def test_t15_without_an_audit_dir_nothing_is_replayed(tmp_path):
+    _, _, bundle = _t15_suite(tmp_path)
+    assert bundle["replayed"] == 0
+
+
+def test_t15_draft_main_resumes_in_the_same_workspace_and_reports_the_replay_count(tmp_path, capsys):
+    fake = _T15Fake(_t15_world(24))
+    paths, _, rc = _t15_run_main(tmp_path, _t15_stopping(fake, 70))
+    assert rc == 2
+    capsys.readouterr()
+    again = _T15Fake(_t15_world(24))
+    argv = _t15_argv(tmp_path, paths)
+    rc = A.author_main(["draft", *argv], paths=paths, runner=again)
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert rc in (0, 1) and out["replayed"] == 70
