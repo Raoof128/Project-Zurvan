@@ -3,6 +3,30 @@
 Older `AGENTS.md` change entries, moved here verbatim on 2026-07-04 to keep the
 constraints file small. Newest entries live in [../AGENTS.md](../AGENTS.md).
 
+### 2026-12-14 (Australia/Sydney) — Sealed drafting is resumable: a stopped draft replays its recorded calls; draft tracebacks reach the author workspace
+
+- **Scope:** `scripts/eval_seal/author.py` (sealed-side drafting), `tests/test_z1b_author.py`. No retrieval, ranking or index change. The private operator script `~/.zurvan/z1b/new_suite-20261213.sh` (untracked) was updated to match.
+- **Why:** the renewal draft of 2026-12-14 (started 10:25 as zurvanauthor) stopped after about 52 minutes, between 11:16 and 11:18. A model call failed its 3 bounded attempts, so the run ended with a bare `INTERNAL`, most likely the author account's usage or rate limit. Every completed call was lost: a rerun started from zero.
+- **What changed:**
+  - Each draft run now writes its identity beside its audit directory (`authoring/<run>.json`, 0600): `{schema, models, corpus_sha256, prompt_sha256}`. It holds no model text.
+  - A new run in the same workspace finds the longest complete call record among earlier runs whose identity matches exactly. It replays that record in order, prompt by prompt. The first prompt that differs ends the replay for good, and every later call is live.
+  - Drafting is deterministic given the replies (opaque ids never enter a prompt), so a full replay reproduces the stopped run's state. The resumed run records the replayed calls too, so resumes chain across stops.
+  - Only regular, non-symlinked files of at most 8 MiB are read, and a call with one of its two files missing ends the record.
+  - The draft's stdout counts line gains `replayed` (a number). The bundle and the seal phase are unchanged.
+  - Draft-phase tracebacks (exit 3) go to `<workspace>/errors.log`. zurvanauthor cannot write the eval home's `runs/` (Rev 3 #2), so the old path dropped them silently in production. The older test that pinned the `runs/` path encoded that defect and now asserts the workspace path.
+- **Not replayable:** the 2026-12-14 10:25 run. It predates the identity file, and its models cannot be proven from the record, so its calls are not reused.
+- **Tests:**
+  - 7 new: resume matches an uninterrupted run's remaining prompts exactly, chained resumes across two stops, no replay when the models or the corpus differ, divergence goes live at the first differing prompt, a half-written last call and a symlinked run directory are ignored, `draft` main reports `replayed`.
+  - 2 updated: the audit-layout test, and the errors-log path test.
+- **Verification:**
+  - `tests/test_z1b_author.py` and `tests/test_eval_seal_py39.py` passed, the latter for Python 3.9 compatibility of sealed-side code.
+  - All `tests/test_z1b_*.py`: 1834 passed, 5 skipped.
+  - Full suite in the worktree: 4248 passed, 22 failed, 13 skipped. All 22 read the live data store, which a worktree lacks (plan integrity, CLI, MCP, eval search). The same 22 passed on the main checkout, and again together with the drafting tests after the fast-forward merge (134 passed).
+  - `public_repo_guard` passed; `git diff --check` clean.
+- **Follow-ups:**
+  1. Raouf: reinstall the broker at the resume commit before drafting: `bash ~/.zurvan/z1b/new_suite-20261213.sh install <sha>`. Then `preflight`, `draft` and `seal` as before. If `draft` stops, fix the cause (`diag`) and run `draft` again: it resumes.
+  2. `status` will report the broker stale until that install.
+
 ### 2026-12-13c (Australia/Sydney) — Z3a.1 selective T1 passes its declared DEV gate (G1–G5); Z3a stays FAILED; planner still opt-in
 
 Raouf:

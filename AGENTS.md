@@ -88,6 +88,19 @@ See `CLAUDE.md` for the agent quickstart (commands, layout).
 Newest first. Entries older than the most recent two are archived **verbatim** in
 [docs/agents-history.md](docs/agents-history.md); append new entries here per the change protocol.
 
+### 2026-12-15e (Australia/Sydney) — Baseline HOLDOUT run on `e5a4f5b756bff36e` FAILED `SANDBOX_VIOLATION` (charged; macOS 27.3 `secd`); suite burned to 80 / 0; `secd` allowed at `85cfb24`; Z3a.1 promotion candidate built, not run
+
+Raouf:
+- **Scope:** Raouf: "proceed do it" (the Z3a.1 sealed HOLDOUT promotion: one baseline run plus one candidate run).
+- **Candidate (branch `z3a1-promotion`, `bc69ef5`, not merged):** `scripts/z1b_candidate.py` answers through `plan_search` over the read-only corpus mount, project fixed to `zurvan`, page caches warmed before the first request; `not_found` is an empty answer, exactly `eval_planner`'s DEV mapping. `eval/z1b/declarations/z3a1-candidate.json` equals `closure-baseline.json` except `role`. Spec §12 declares both runs and the predicted verdict (likely FAIL on the MRR improvement route) before any HOLDOUT number. 8 new tests; a guest-like `env -i` run of the adapter answered 6 synthetic queries; every loaded `scripts` module parses as Python 3.11 (the guest's).
+- **Baseline run: FAILED, reported as failed.** `zurvan eval z1b run --commit d3e8fff… --suite holdout --declare eval/z1b/declarations/closure-baseline.json` from a clean detached worktree, 15:14:47 → 15:27:57 → **`SANDBOX_VIOLATION`, charged: budget 8 → 7, open incidents 1.** An earlier attempt with a mistyped commit id was refused `CANDIDATE_NOT_FROZEN`, uncharged.
+- **Cause (broker private `errors.log`, read by Raouf; no sealed text):** `post-run sweep de84040075220d29: processes_did_not_settle n=1 exe=/usr/libexec/secd`. macOS 27.3 (installed 11 Dec, active since the 15 Dec 08:20 reboot) starts the per-user keychain daemon `secd` for the candidate; it outlived the 300 s settle window. The 13 Dec runs were on 27.2. The candidate code was unchanged `main`.
+- **Damage:** the violation burned every item the run sent and the reseal refilled from RESERVE until empty: live status HOLDOUT 80 / RESERVE 0. The committed manifest (160/80) no longer equals the live one, and a promotion's RESERVE final acceptance is impossible on this suite. Z3a.1's promotion needs a fresh suite.
+- **Fix (`85cfb24`, test-first):** `/usr/libexec/secd` added to `sweep.SYSTEM_WORKERS` (root:wheel on the sealed volume, `com.apple.secd`); the exact-set test pins it. Not a prefix rule.
+- **Files:** `scripts/eval_seal/sweep.py`, `tests/test_z1b_sweep_baseline.py`; branch-only `scripts/z1b_candidate.py`, `tests/test_z1b_candidate_planner.py`, `eval/z1b/declarations/z3a1-candidate.json`, Z3a spec §12; AGENTS.md, CHANGELOG.md, `docs/agents-history.md` (rotation).
+- **Verification:** the allow-list test failed first, then passed; `tests/test_z1b_sweep_baseline.py` + py3.9 test 113 passed; `-k z1b` in the worktree 1838 passed, 1 failed, 5 skipped. The failure, `test_plan_integrity` on the Z1b plan, needs the live store's `.private-projects`; that file passes 92/92 on `main`. `public_repo_guard.py`; `git diff --check`.
+- **Follow-ups (Raouf, in order; `~/.zurvan/z1b/new_suite-20261215.sh`, new workspace `suite-20261215`):** (1) `install 85cfb2482218a30c0f5ed21b81d389fc941d0c49`; (2) `ack`; (3) `bash ~/.zurvan/z1b/rehearse_daemons.sh` (free, about 20 minutes: which Apple daemons the candidate leaves on 27.3); (4) `preflight`, `draft`, `seal`. Then the agent commits the manifest, rebinds both declarations (the candidate branch is rebased onto the new seal) and runs baseline then candidate (2 runs).
+
 ### 2026-12-15d (Australia/Sydney) — Z1b suite renewed: `e5a4f5b756bff36e` SEALED (HOLDOUT 160 / RESERVE 80, budget 8); seal-check 25/25; baseline declaration rebound; no run made
 
 Raouf:
@@ -102,27 +115,3 @@ Raouf:
 - **Files:** `eval/z1b/manifest.json`, `eval/z1b/manifest.json.sig`, `eval/z1b/declarations/closure-baseline.json`, AGENTS.md, CHANGELOG.md, `docs/agents-history.md` (rotation).
 - **Verification:** `tests/test_z1b_seal_live.py` 10 passed, 2 skipped; `-k z1b` 1839 passed, 5 skipped, 0 failed; seal-check 25/25; manifest signature verified; `public_repo_guard.py`; `git diff --check`.
 - **Follow-ups:** (1) Raouf: decide how a planner candidate is wired for the promotion run (spend: one baseline run plus one candidate run of 8). (2) Raouf: rotate the sudo password.
-
-### 2026-12-14 (Australia/Sydney) — Sealed drafting is resumable: a stopped draft replays its recorded calls; draft tracebacks reach the author workspace
-
-- **Scope:** `scripts/eval_seal/author.py` (sealed-side drafting), `tests/test_z1b_author.py`. No retrieval, ranking or index change. The private operator script `~/.zurvan/z1b/new_suite-20261213.sh` (untracked) was updated to match.
-- **Why:** the renewal draft of 2026-12-14 (started 10:25 as zurvanauthor) stopped after about 52 minutes, between 11:16 and 11:18. A model call failed its 3 bounded attempts, so the run ended with a bare `INTERNAL`, most likely the author account's usage or rate limit. Every completed call was lost: a rerun started from zero.
-- **What changed:**
-  - Each draft run now writes its identity beside its audit directory (`authoring/<run>.json`, 0600): `{schema, models, corpus_sha256, prompt_sha256}`. It holds no model text.
-  - A new run in the same workspace finds the longest complete call record among earlier runs whose identity matches exactly. It replays that record in order, prompt by prompt. The first prompt that differs ends the replay for good, and every later call is live.
-  - Drafting is deterministic given the replies (opaque ids never enter a prompt), so a full replay reproduces the stopped run's state. The resumed run records the replayed calls too, so resumes chain across stops.
-  - Only regular, non-symlinked files of at most 8 MiB are read, and a call with one of its two files missing ends the record.
-  - The draft's stdout counts line gains `replayed` (a number). The bundle and the seal phase are unchanged.
-  - Draft-phase tracebacks (exit 3) go to `<workspace>/errors.log`. zurvanauthor cannot write the eval home's `runs/` (Rev 3 #2), so the old path dropped them silently in production. The older test that pinned the `runs/` path encoded that defect and now asserts the workspace path.
-- **Not replayable:** the 2026-12-14 10:25 run. It predates the identity file, and its models cannot be proven from the record, so its calls are not reused.
-- **Tests:**
-  - 7 new: resume matches an uninterrupted run's remaining prompts exactly, chained resumes across two stops, no replay when the models or the corpus differ, divergence goes live at the first differing prompt, a half-written last call and a symlinked run directory are ignored, `draft` main reports `replayed`.
-  - 2 updated: the audit-layout test, and the errors-log path test.
-- **Verification:**
-  - `tests/test_z1b_author.py` and `tests/test_eval_seal_py39.py` passed, the latter for Python 3.9 compatibility of sealed-side code.
-  - All `tests/test_z1b_*.py`: 1834 passed, 5 skipped.
-  - Full suite in the worktree: 4248 passed, 22 failed, 13 skipped. All 22 read the live data store, which a worktree lacks (plan integrity, CLI, MCP, eval search). The same 22 passed on the main checkout, and again together with the drafting tests after the fast-forward merge (134 passed).
-  - `public_repo_guard` passed; `git diff --check` clean.
-- **Follow-ups:**
-  1. Raouf: reinstall the broker at the resume commit before drafting: `bash ~/.zurvan/z1b/new_suite-20261213.sh install <sha>`. Then `preflight`, `draft` and `seal` as before. If `draft` stops, fix the cause (`diag`) and run `draft` again: it resumes.
-  2. `status` will report the broker stale until that install.
