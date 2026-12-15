@@ -293,6 +293,11 @@ SYSTEM_WORKERS = frozenset({
     # host-side run lifecycle as the candidate (21:07): the container manager. It creates app-container directories;
     # it never runs them. That rehearsal saw exactly the eight Apple workers in this set and nothing else.
     "/usr/libexec/containermanagerd",
+    # observed live 2026-12-15 15:18 (first run after the macOS 27.3 update; run de84040075220d29, the only arm that
+    # fired was processes_did_not_settle n=1 exe=/usr/libexec/secd): the per-user Security keychain daemon
+    # (com.apple.secd), started as the candidate during the run and alive past the 300 s settle window. It serves
+    # keychain requests; it never runs candidate code.
+    "/usr/libexec/secd",
 })
 # Paths on the sealed system volume: a process running one of these files cannot have a name the candidate chose,
 # so the diagnostic may print it. Anything else is printed as "other".
