@@ -88,6 +88,21 @@ See `CLAUDE.md` for the agent quickstart (commands, layout).
 Newest first. Entries older than the most recent two are archived **verbatim** in
 [docs/agents-history.md](docs/agents-history.md); append new entries here per the change protocol.
 
+### 2026-12-15d (Australia/Sydney) — Z1b suite renewed: `e5a4f5b756bff36e` SEALED (HOLDOUT 160 / RESERVE 80, budget 8); seal-check 25/25; baseline declaration rebound; no run made
+
+Raouf:
+- **Scope:** Package B suite renewal (the 2026-12-13c follow-up). Raouf ran `install eba151b…`, `preflight` (all three author models `ok result='OK'`), `draft` and `seal` from `~/.zurvan/z1b/new_suite-20261213.sh` in a terminal. The agent did not run sudo.
+- **Seal:** sequence 7, suite `e5a4f5b756bff36e`, accepted 358, `short: []`, `burn_ledger: []`, every one of the 16 strata 10 HOLDOUT / 5 RESERVE. Rejected: reviewer 98, resolve_miss 13, corpus_quote 5, answer_leak 2, target_missing 1, unparseable 1; dev_contamination, exact_dup, near_dup and lexical_overlap 0. Models: author `claude-opus-5-5`, reviewer `claude-sonnet-5-5`, resolver `claude-haiku-5-5`. DEV digest `36c69543…` unchanged, corpus `d62c3cec…`.
+- **Old suite:** `97d564c6d51b048b` (budget 0) archived, not deleted, to `/Users/zurvaneval/retired/97d564c6d51b048b-20261213`.
+- **Broker after:** `eba151b`, not stale, budget 8, 160/80, open incidents 0, manifest valid.
+- **seal-check:** `ok: true`, 25/25.
+- **Public manifest:** copied from `/Users/Shared/zurvan-eval-inbox/public-20261213/` into `eval/z1b/manifest.json(.sig)`. `manifest.verify` against the tracked `eval/z1b/allowed_signers` passes; SHA-256 `844ca49c…`. It matches the live status (suite id, 160/80).
+- **Declaration:** `eval/z1b/declarations/closure-baseline.json` changes only its `suite_id`, before any run.
+- **Not done:** no charged run. A Z3a.1 promotion needs a baseline run on this suite and a candidate commit whose `scripts/z1b_candidate.py` answers through the planner. The adapter calls `search_hybrid` directly today, and that wiring is not designed yet.
+- **Files:** `eval/z1b/manifest.json`, `eval/z1b/manifest.json.sig`, `eval/z1b/declarations/closure-baseline.json`, AGENTS.md, CHANGELOG.md, `docs/agents-history.md` (rotation).
+- **Verification:** `tests/test_z1b_seal_live.py` 10 passed, 2 skipped; `-k z1b` 1839 passed, 5 skipped, 0 failed; seal-check 25/25; manifest signature verified; `public_repo_guard.py`; `git diff --check`.
+- **Follow-ups:** (1) Raouf: decide how a planner candidate is wired for the promotion run (spend: one baseline run plus one candidate run of 8). (2) Raouf: rotate the sudo password.
+
 ### 2026-12-14 (Australia/Sydney) — Sealed drafting is resumable: a stopped draft replays its recorded calls; draft tracebacks reach the author workspace
 
 - **Scope:** `scripts/eval_seal/author.py` (sealed-side drafting), `tests/test_z1b_author.py`. No retrieval, ranking or index change. The private operator script `~/.zurvan/z1b/new_suite-20261213.sh` (untracked) was updated to match.
@@ -111,30 +126,3 @@ Newest first. Entries older than the most recent two are archived **verbatim** i
 - **Follow-ups:**
   1. Raouf: reinstall the broker at the resume commit before drafting: `bash ~/.zurvan/z1b/new_suite-20261213.sh install <sha>`. Then `preflight`, `draft` and `seal` as before. If `draft` stops, fix the cause (`diag`) and run `draft` again: it resumes.
   2. `status` will report the broker stale until that install.
-
-### 2026-12-13c (Australia/Sydney) — Z3a.1 selective T1 passes its declared DEV gate (G1–G5); Z3a stays FAILED; planner still opt-in
-
-Raouf:
-- **Scope:** Raouf: "proceed do all". The Z3a commits were pushed (`origin/main` = `ef27061`) after a check that no private path and no instrument query (0 verbatim hits over 7 instrument files) was in them. Then the one Z3a defect that cost the gate was taken up as a separate, declared change.
-- **Diagnosis (live store, derived numbers only):** both Z3a-2 G2 losses (DEV items 49 and 50, error_string) are routed with a literal whose phrase lane hit its 50-chunk cap, across 34 and 25 pages. T1 filled all ten slots, the target was in none of them, and the hybrid list held it at rank 1.
-- **Change (`137a73e`, test-first):** T1 goes above T2 only when it is selective (`len(T1) <= limit // 2`); otherwise T2 keeps the top and T1 fills below it. T0 is unchanged. Policy id `routed_tiers_v2`; the plan event records `t1_selective`. Declared in the spec §11 in the same commit, before the run, with the threshold fixed there.
-- **Measurement Z3a.1-1 (one run, no Z3a.1-2):** DEV through `eval planner` on snapshot `z3a1-dev-20261213T093047130990Z-75143` (manifest `e3379534…`), 190 scored items, baseline recomputed on that snapshot (identical to Z3a-2's: R@10 0.822, MRR 0.730).
-  - **G1 PASS** (identity violations [], misroutes []).
-  - **G2 PASS:** every critical stratum equals its baseline (exact_identifier 1.000, path 0.846, hash 0.231, error_string 0.923, code 1.000); combined critical equal.
-  - **G3 PASS:** R@10 0.822 → 0.822, MRR 0.730 → 0.734.
-  - **G4 PASS** (`test_z3a_scope_sentinel.py`).
-  - **G5 PASS:** planner-own p95 at most 18.5 ms (path), 13.5 ms (hash and error_string).
-  - One mover only: path item 18, rank 3 → 1. False `not_found` 0.
-  - **The cost, reported:** Z3a-2's two path gains (items 21 and 25, absent → 1 and absent → 7) are gone, because path-matched T1 pages count toward the same selectivity limit. Z3a.1 recovers the error strings and gives back the path gains; net it beats the baseline on one item.
-  - Report (0600, private): `~/.zurvan/reports/z3a1-dev-2026-12-13.json`.
-- **What the PASS means:** Z3a.1 is eligible for a sealed HOLDOUT promotion once the Z1b suite is renewed. It is not the default. Z3a's own verdict stays FAILED. Default search, MCP and the Rust server are unchanged.
-- **Suite renewal prepared, not run:** `~/.zurvan/z1b/new_suite-20261213.sh` (the 2026-11-13 operator script with `STAMP=20261213` and `OLD_SUITE=97d564c6d51b048b`; nothing else changed). Broker not stale, DEV digest unchanged (`36c69543…`), inbox spec identical to `eval/z1b/spec.json`. It needs Raouf's sudo in a terminal: `preflight`, `draft` (hours, model spend), `seal`.
-- **Renewal progress, 2026-12-14:** `preflight` passed its broker and input checks (suite `97d564c6d51b048b`, budget 0, 0 open incidents, DEV digest OK) but refused all three author model calls (`INTERNAL`). `diag` named the cause: the drafting identity's Claude login had reached its time limit ("this login reached its time limit and cannot be renewed"), the same failure as the 2026-10-06 login. Raouf re-signed it with the script's `login` phase ("Login successful"). No model call was charged and nothing was drafted. Drafting is deferred by Raouf. Next, in order: `preflight` (all three lines `ok result='OK'`), `draft`, `seal`. Not adopted: `claude setup-token` for a longer-lived author credential; it would change the runner's env allow-list and is its own reviewed change.
-- **Files:** `scripts/query_planner.py`, `tests/test_query_planner.py`, `tests/test_cli_search_plan.py`, `docs/superpowers/specs/2026-12-13-z3a-query-planner-design.md` (§11), `docs/status/receipts.json`, `docs/status/index.md`, AGENTS.md, CHANGELOG.md, `docs/agents-history.md` (rotation).
-- **Verification:** the three new tests failed first (2 failed for the right reasons; the selective case already held and stays as a guard), then all Z3a tests passed (140); the gate numbers above; `public_repo_guard.py`, `boundary scan-diff`, `git diff --check`. Full suite on `main` at `c1997c1` with the live store (after the index and graph rebuild to revision 4481): **4267 passed, 0 failed, 8 skipped** (17:48).
-- **Follow-ups:**
-  1. Path T1 selectivity: count path-matched pages separately from phrase hits, to keep both the error-string and the path gains. A new declared measurement (Z3a.2), not a re-run of this one.
-  2. M8: fixed T0/T1 scores mean routed items never abstain; abstention is its own design (Z2 candidate work).
-  3. Z3b: a `source_path` index (cold `--plan` costs about 7 s), per-page project scope, then the Rust port under the parity gate.
-  4. Trigram (Z3a-T, §5.7) stays unrun: it was gated on Z3a's §5.6, which failed.
-  5. Raouf: run the suite renewal; rotate the sudo password.

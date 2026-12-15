@@ -1,5 +1,20 @@
 ## Change Log
 
+### 2026-12-15d (Australia/Sydney) — Z1b suite renewed: `e5a4f5b756bff36e` SEALED (HOLDOUT 160 / RESERVE 80, budget 8); seal-check 25/25; baseline declaration rebound; no run made
+
+Raouf:
+- **Scope:** Package B suite renewal (the 2026-12-13c follow-up). Raouf ran `install eba151b…`, `preflight` (all three author models `ok result='OK'`), `draft` and `seal` from `~/.zurvan/z1b/new_suite-20261213.sh` in a terminal. The agent did not run sudo.
+- **Seal:** sequence 7, suite `e5a4f5b756bff36e`, accepted 358, `short: []`, `burn_ledger: []`, every one of the 16 strata 10 HOLDOUT / 5 RESERVE. Rejected: reviewer 98, resolve_miss 13, corpus_quote 5, answer_leak 2, target_missing 1, unparseable 1; dev_contamination, exact_dup, near_dup and lexical_overlap 0. Models: author `claude-opus-5-5`, reviewer `claude-sonnet-5-5`, resolver `claude-haiku-5-5`. DEV digest `36c69543…` unchanged, corpus `d62c3cec…`.
+- **Old suite:** `97d564c6d51b048b` (budget 0) archived, not deleted, to `/Users/zurvaneval/retired/97d564c6d51b048b-20261213`.
+- **Broker after:** `eba151b`, not stale, budget 8, 160/80, open incidents 0, manifest valid.
+- **seal-check:** `ok: true`, 25/25.
+- **Public manifest:** copied from `/Users/Shared/zurvan-eval-inbox/public-20261213/` into `eval/z1b/manifest.json(.sig)`. `manifest.verify` against the tracked `eval/z1b/allowed_signers` passes; SHA-256 `844ca49c…`. It matches the live status (suite id, 160/80).
+- **Declaration:** `eval/z1b/declarations/closure-baseline.json` changes only its `suite_id`, before any run.
+- **Not done:** no charged run. A Z3a.1 promotion needs a baseline run on this suite and a candidate commit whose `scripts/z1b_candidate.py` answers through the planner. The adapter calls `search_hybrid` directly today, and that wiring is not designed yet.
+- **Files:** `eval/z1b/manifest.json`, `eval/z1b/manifest.json.sig`, `eval/z1b/declarations/closure-baseline.json`, AGENTS.md, CHANGELOG.md, `docs/agents-history.md` (rotation).
+- **Verification:** `tests/test_z1b_seal_live.py` 10 passed, 2 skipped; `-k z1b` 1839 passed, 5 skipped, 0 failed; seal-check 25/25; manifest signature verified; `public_repo_guard.py`; `git diff --check`.
+- **Follow-ups:** (1) Raouf: decide how a planner candidate is wired for the promotion run (spend: one baseline run plus one candidate run of 8). (2) Raouf: rotate the sudo password.
+
 ### 2026-12-14 (Australia/Sydney) — Sealed drafting is resumable: a stopped draft replays its recorded calls; draft tracebacks reach the author workspace
 
 - **Scope:** `scripts/eval_seal/author.py` (sealed-side drafting), `tests/test_z1b_author.py`. No retrieval, ranking or index change. The private operator script `~/.zurvan/z1b/new_suite-20261213.sh` (untracked) was updated to match.
