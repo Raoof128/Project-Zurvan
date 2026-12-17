@@ -26,6 +26,18 @@
       "n_items": 80,
       "suite_id": "bedc01c1dce53b46"
     },
+    "z1b_holdout_cb5a63c7": {
+      "state": "HOLDOUT",
+      "sha256": "5aecf6c9dee04b001dcf43b71af926bd6a5f2ffa4f6fe35bedcfc10e2c1c4abb",
+      "n_items": 160,
+      "suite_id": "cb5a63c776c3ac3a"
+    },
+    "z1b_reserve_cb5a63c7": {
+      "state": "RESERVE",
+      "sha256": "4fab49d70afe31b11fa29c8bf4abfa26fafbdcfaaa2f28f76f8e4a4ea9b1fadb",
+      "n_items": 80,
+      "suite_id": "cb5a63c776c3ac3a"
+    },
     "rtbench_dev": {
       "state": "DEV",
       "sha256": "58d4828445cb18b00a64448b679b5b91d8a3aa4eaeea0c75a1e23961418e23f6",

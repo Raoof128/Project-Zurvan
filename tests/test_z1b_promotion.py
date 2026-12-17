@@ -528,3 +528,14 @@ def test_t16_cli_promote_and_final_acceptance_print_only_the_code_on_refusal(t16
     args = types.SimpleNamespace(z1b_action="final-acceptance", commit=_T16_CANDIDATE)
     assert zc.client_cli_main(args) == 2
     assert capsys.readouterr().out.strip() == "RESERVE_NOT_ELIGIBLE"
+
+
+def test_the_committed_registry_registers_the_committed_suite():
+    # 2026-12-17: three renewals left eval/datasets.json on suite bedc01c1, so `promote` refused the live suite
+    # NOT_PROMOTION_ELIGIBLE (uncharged). The committed manifest's sealed files must be registered by digest.
+    manifest, _sha = zp.promotion_load_manifest()
+    holdout = ed.dataset_for_digest(manifest["holdout_age_sha256"])
+    reserve = ed.dataset_for_digest(manifest["reserve_age_sha256"])
+    assert holdout.state == "HOLDOUT" and reserve.state == "RESERVE"
+    reg = json.loads((Path(__file__).resolve().parents[1] / "eval" / "datasets.json").read_text())["datasets"]
+    assert reg[holdout.name]["suite_id"] == manifest["suite_id"] == reg[reserve.name]["suite_id"]
