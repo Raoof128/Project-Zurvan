@@ -227,6 +227,64 @@ critical stratum worse, index growth ≤1.0 GB, and routed p95 stays within G5. 
 measured and not adopted. Queries shorter than 3 characters never go to trigram (it matches nothing
 below 3 characters); they stay on the phrase lane or the resolver.
 
+### 5.7.1 Z3a-T measurement (declared 17 Dec 2026, before the run)
+
+- **Unblocked:** §5.7 runs "only after §5.6 passes". Z3a failed §5.6, but Z3a.1 passed gates
+  G1–G5 exactly as §5.6 (§11, 13 Dec), so the experiment runs on the Z3a.1 planner. Its sealed
+  HOLDOUT promotion (§12.1) failed only the improvement route, which §5.7 does not use.
+- **Lane (code on branch `z3a-t-trigram`):** `exact_lane.build_trigram_table` adds `chunks_tri`
+  exactly as §5.7 (`trigram case_sensitive 0 remove_diacritics 0`, external content on `chunks`)
+  to a writable throwaway copy of a snapshot's `search.sqlite`; the live index is never touched.
+  `trigram_literal_hits` takes the top 200 trigram candidates by bm25 and keeps a chunk only when
+  its text, heading or path contains the literal, case-insensitively, up to 50 (the phrase lane's
+  limits). With `plan_search(..., trigram=True)`, T1 is the phrase hits followed by trigram hits
+  not already in T1; the selectivity rule of §11 then applies to that T1 unchanged. Off by
+  default, and the lane is empty on any index without `chunks_tri`.
+- **Procedure (one run, no Z3a-T-2):** capture a snapshot with `required=("wiki","search")`, clone
+  it to a scratch directory, build `chunks_tri` in the clone's `search.sqlite` (record rows,
+  bytes before and after, seconds), then `zurvan eval planner --snapshot <clone> --trigram`:
+  the DEV set (`36c69543…`) scored three ways on that one index and one hybrid cache: hybrid
+  baseline, planner with T1 = phrase (Z3a.1), planner with T1 = phrase + trigram.
+- **Decision rule (§5.7, unchanged):** adopt trigram only if the combined Recall@10 of the
+  critical strata (`exact_identifier`, `path`, `hash`, `error_string`, `code`, items pooled)
+  improves by at least 0.03 over phrase-only, no critical stratum is worse, index growth
+  (bytes after minus before) is at most 1.0 GB, and every routed class's planner-own p95 stays
+  under 500 ms (G5). Otherwise it is recorded as measured and not adopted. Adopting means only
+  that a later, separately declared change may build `chunks_tri` in the real index; nothing
+  here changes the live index or default search.
+
+### 5.7.2 Z3a-T result (17 Dec 2026): measured, **not adopted** (index growth over the limit)
+
+One run, as declared. Snapshot `z3a-t-dev-20261217T112918183078Z-83196`, cloned; `chunks_tri`
+built in the clone only. Report (private): `~/.zurvan/reports/z3a-t-dev-2026-12-17.json`.
+
+- **Build:** 496,244 rows in 95.6 s; `search.sqlite` 1,951,522,816 → 3,648,262,144 bytes,
+  **growth 1,696,739,328 bytes (1.70 GB, 1.58 GiB) against a limit of 1.0 GB: FAIL.**
+- **Recall (DEV, 203 items, 190 scored):**
+
+  | | Hybrid | Planner, T1 = phrase | Planner, T1 = phrase + trigram |
+  |---|---|---|---|
+  | Critical strata R@10 (64 items pooled) | 0.797 | 0.797 | **0.937** (+0.141; needed +0.03): pass |
+  | `hash` R@10 (13) | 0.231 | 0.231 | **0.923** |
+  | `exact_identifier` / `path` / `error_string` / `code` R@10 | 1.000 / 0.846 / 0.923 / 1.000 | same | same |
+  | Overall R@1 / R@10 / MRR | 0.642 / 0.822 / 0.729 | 0.647 / 0.822 / 0.733 | 0.695 / 0.870 / 0.780 |
+
+  No stratum is worse than hybrid or than phrase-only: pass. The whole gain is in `hash`: nine
+  items (indexes 26 to 34) that neither hybrid nor the phrase lane returned in the top 10 now rank
+  first. The only other mover, `path` index 18 (rank 3 to 1), moves in the phrase-only variant
+  too. Misroutes 0, identity violations 0, false not-found 0.
+- **Latency (planner-own p95, trigram variant):** code 156 ms, path 142, error 118, hash 55,
+  literal 236 (n = 2); all under 500 ms: pass. The phrase-only variant's highest was 61 ms, so
+  the lane costs up to about 100 to 200 ms. The run took 70 min rather than about 50; the hybrid
+  tier (T2, not part of the gate) ran at about 10.5 s p50 on the cold 3.6 GB copy.
+- **Verdict:** three of the four conditions pass and growth fails, so trigram is **not
+  adopted** (§5.7.1). The lane code stays on branch `z3a-t-trigram`, unmerged, as the record;
+  nothing reaches `main`'s code, the live index or default search.
+- **What it shows for later (not a decision):** the gain needs substring matching only for
+  hashes, so a narrower lane, for example hex tokens or prefix matches on the `hash` route alone,
+  might keep most of it at a fraction of the size. That would be a new change with its own
+  declaration and size measurement, never a rerun of this one with the limit moved.
+
 ## 6. Gauntlet findings (dry run, 13 Dec 2026, live store read-only)
 
 | Probe | Result | Effect on the design |

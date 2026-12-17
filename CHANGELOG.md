@@ -1,5 +1,17 @@
 ## Change Log
 
+### 2026-12-17b (Australia/Sydney) — Z3a-T trigram lane measured on DEV: hash recall 0.231 → 0.923, but the index grows 1.70 GB (limit 1.0 GB): **not adopted**
+
+Raouf:
+- **Scope:** Raouf: "proceed go to nextstep". The next roadmap item after Z3a.1 is the §5.7 trigram experiment (canonical Z3 "dual lexical search"), unblocked because Z3a.1 passed the §5.6 gates. Declared in spec §5.7.1 before the run; one DEV run; no sealed budget used.
+- **Code (branch `z3a-t-trigram`, `211a6a1`, unmerged):** `exact_lane.build_trigram_table` / `trigram_literal_hits`, `plan_search(..., trigram=False)`, `eval planner --trigram`; 12 tests, written first. Off by default and empty on any index without `chunks_tri`.
+- **Run:** snapshot `z3a-t-dev-20261217T112918183078Z-83196` cloned to `~/.zurvan/z3a-t/clone` (separate inode from the live index); `chunks_tri` built there only: 496,244 rows, 95.6 s, 1,951,522,816 → 3,648,262,144 bytes.
+- **Result (spec §5.7.2):** critical-strata R@10 0.797 (phrase only) → 0.937 with trigram (needed +0.03): pass. No stratum worse: pass. Planner-own p95 at most 236 ms (limit 500): pass. Growth 1.70 GB (limit 1.0 GB): **fail**, so not adopted. The whole gain is `hash` (0.231 → 0.923, nine items, indexes 26 to 34); overall R@10 0.822 → 0.870, MRR 0.733 → 0.780.
+- **Meaning:** nothing changes in the live index, default search, MCP or the Rust server. A narrower hash-only substring or prefix lane might keep the gain at a fraction of the size; that is a new change with its own declaration, never this one rerun with the limit moved.
+- **Files:** `docs/superpowers/specs/2026-12-13-z3a-query-planner-design.md` (§5.7.1, §5.7.2); AGENTS.md, CHANGELOG.md, `docs/agents-history.md` (rotation). Branch-only: `scripts/exact_lane.py`, `scripts/query_planner.py`, `scripts/eval_planner.py`, `scripts/cli.py`, `tests/test_z3a_trigram.py`, `tests/test_eval_planner.py`.
+- **Verification:** on the branch, `test_z3a_trigram.py`, `test_eval_planner.py`, `test_query_planner.py`, `test_exact_lane.py`, `test_direct_resolver.py` 93 passed; report `~/.zurvan/reports/z3a-t-dev-2026-12-17.json` (0600); `public_repo_guard.py`; `git diff --check`.
+- **Follow-ups:** (1) a declared hash-only lane, if wanted. (2) Raouf: rotate the sudo password. (3) Raouf: say "push" to publish the local commits.
+
 ### 2026-12-17 (Australia/Sydney) — Suite `cb5a63c776c3ac3a` sealed (160/80); Z3a.1 sealed HOLDOUT promotion: **FAIL** (non-inferior, no declared improvement); planner stays opt-in; registry gap fixed
 
 Raouf:

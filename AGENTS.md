@@ -85,6 +85,18 @@ See `CLAUDE.md` for the agent quickstart (commands, layout).
 
 ## Change Entries
 
+### 2026-12-17b (Australia/Sydney) — Z3a-T trigram lane measured on DEV: hash recall 0.231 → 0.923, but the index grows 1.70 GB (limit 1.0 GB): **not adopted**
+
+Raouf:
+- **Scope:** Raouf: "proceed go to nextstep". The next roadmap item after Z3a.1 is the §5.7 trigram experiment (canonical Z3 "dual lexical search"), unblocked because Z3a.1 passed the §5.6 gates. Declared in spec §5.7.1 before the run; one DEV run; no sealed budget used.
+- **Code (branch `z3a-t-trigram`, `211a6a1`, unmerged):** `exact_lane.build_trigram_table` / `trigram_literal_hits`, `plan_search(..., trigram=False)`, `eval planner --trigram`; 12 tests, written first. Off by default and empty on any index without `chunks_tri`.
+- **Run:** snapshot `z3a-t-dev-20261217T112918183078Z-83196` cloned to `~/.zurvan/z3a-t/clone` (separate inode from the live index); `chunks_tri` built there only: 496,244 rows, 95.6 s, 1,951,522,816 → 3,648,262,144 bytes.
+- **Result (spec §5.7.2):** critical-strata R@10 0.797 (phrase only) → 0.937 with trigram (needed +0.03): pass. No stratum worse: pass. Planner-own p95 at most 236 ms (limit 500): pass. Growth 1.70 GB (limit 1.0 GB): **fail**, so not adopted. The whole gain is `hash` (0.231 → 0.923, nine items, indexes 26 to 34); overall R@10 0.822 → 0.870, MRR 0.733 → 0.780.
+- **Meaning:** nothing changes in the live index, default search, MCP or the Rust server. A narrower hash-only substring or prefix lane might keep the gain at a fraction of the size; that is a new change with its own declaration, never this one rerun with the limit moved.
+- **Files:** `docs/superpowers/specs/2026-12-13-z3a-query-planner-design.md` (§5.7.1, §5.7.2); AGENTS.md, CHANGELOG.md, `docs/agents-history.md` (rotation). Branch-only: `scripts/exact_lane.py`, `scripts/query_planner.py`, `scripts/eval_planner.py`, `scripts/cli.py`, `tests/test_z3a_trigram.py`, `tests/test_eval_planner.py`.
+- **Verification:** on the branch, `test_z3a_trigram.py`, `test_eval_planner.py`, `test_query_planner.py`, `test_exact_lane.py`, `test_direct_resolver.py` 93 passed; report `~/.zurvan/reports/z3a-t-dev-2026-12-17.json` (0600); `public_repo_guard.py`; `git diff --check`.
+- **Follow-ups:** (1) a declared hash-only lane, if wanted. (2) Raouf: rotate the sudo password. (3) Raouf: say "push" to publish the local commits.
+
 Newest first. Entries older than the most recent two are archived **verbatim** in
 [docs/agents-history.md](docs/agents-history.md); append new entries here per the change protocol.
 
@@ -103,16 +115,3 @@ Raouf:
 - **Files:** `eval/z1b/manifest.json(.sig)`, `eval/z1b/declarations/closure-baseline.json`, `eval/datasets.json`, `tests/test_z1b_promotion.py`, `docs/superpowers/specs/2026-12-13-z3a-query-planner-design.md`; AGENTS.md, CHANGELOG.md, `docs/agents-history.md` (rotation). Branch-only: `scripts/z1b_candidate.py`, `tests/test_z1b_candidate_planner.py`, `eval/z1b/declarations/z3a1-candidate.json`.
 - **Verification:** the registry test failed first (`DEV` != `HOLDOUT`), then passed; `test_z1b_promotion.py`, `test_eval_datasets.py`, `test_z1b_dev.py`, `test_z1b_client.py` 234 passed, 1 skipped; `test_z1b_seal_live.py` 10 passed, 2 skipped; candidate tests 187 passed; `public_repo_guard.py`; `git diff --check`.
 - **Follow-ups:** (1) the suite has 6 runs left for a future candidate. A planner revision would be a new declared change, not a re-run. (2) Raouf: rotate the sudo password. (3) Raouf: say "push" if these local commits should be published.
-
-### 2026-12-15e (Australia/Sydney) — Baseline HOLDOUT run on `e5a4f5b756bff36e` FAILED `SANDBOX_VIOLATION` (charged; macOS 27.3 `secd`); suite burned to 80 / 0; `secd` allowed at `85cfb24`; Z3a.1 promotion candidate built, not run
-
-Raouf:
-- **Scope:** Raouf: "proceed do it" (the Z3a.1 sealed HOLDOUT promotion: one baseline run plus one candidate run).
-- **Candidate (branch `z3a1-promotion`, `bc69ef5`, not merged):** `scripts/z1b_candidate.py` answers through `plan_search` over the read-only corpus mount, project fixed to `zurvan`, page caches warmed before the first request; `not_found` is an empty answer, exactly `eval_planner`'s DEV mapping. `eval/z1b/declarations/z3a1-candidate.json` equals `closure-baseline.json` except `role`. Spec §12 declares both runs and the predicted verdict (likely FAIL on the MRR improvement route) before any HOLDOUT number. 8 new tests; a guest-like `env -i` run of the adapter answered 6 synthetic queries; every loaded `scripts` module parses as Python 3.11 (the guest's).
-- **Baseline run: FAILED, reported as failed.** `zurvan eval z1b run --commit d3e8fff… --suite holdout --declare eval/z1b/declarations/closure-baseline.json` from a clean detached worktree, 15:14:47 → 15:27:57 → **`SANDBOX_VIOLATION`, charged: budget 8 → 7, open incidents 1.** An earlier attempt with a mistyped commit id was refused `CANDIDATE_NOT_FROZEN`, uncharged.
-- **Cause (broker private `errors.log`, read by Raouf; no sealed text):** `post-run sweep de84040075220d29: processes_did_not_settle n=1 exe=/usr/libexec/secd`. macOS 27.3 (installed 11 Dec, active since the 15 Dec 08:20 reboot) starts the per-user keychain daemon `secd` for the candidate; it outlived the 300 s settle window. The 13 Dec runs were on 27.2. The candidate code was unchanged `main`.
-- **Damage:** the violation burned every item the run sent and the reseal refilled from RESERVE until empty: live status HOLDOUT 80 / RESERVE 0. The committed manifest (160/80) no longer equals the live one, and a promotion's RESERVE final acceptance is impossible on this suite. Z3a.1's promotion needs a fresh suite.
-- **Fix (`85cfb24`, test-first):** `/usr/libexec/secd` added to `sweep.SYSTEM_WORKERS` (root:wheel on the sealed volume, `com.apple.secd`); the exact-set test pins it. Not a prefix rule.
-- **Files:** `scripts/eval_seal/sweep.py`, `tests/test_z1b_sweep_baseline.py`; branch-only `scripts/z1b_candidate.py`, `tests/test_z1b_candidate_planner.py`, `eval/z1b/declarations/z3a1-candidate.json`, Z3a spec §12; AGENTS.md, CHANGELOG.md, `docs/agents-history.md` (rotation).
-- **Verification:** the allow-list test failed first, then passed; `tests/test_z1b_sweep_baseline.py` + py3.9 test 113 passed; `-k z1b` in the worktree 1838 passed, 1 failed, 5 skipped. The failure, `test_plan_integrity` on the Z1b plan, needs the live store's `.private-projects`; that file passes 92/92 on `main`. `public_repo_guard.py`; `git diff --check`.
-- **Follow-ups (Raouf, in order; `~/.zurvan/z1b/new_suite-20261215.sh`, new workspace `suite-20261215`):** (1) `install 85cfb2482218a30c0f5ed21b81d389fc941d0c49`; (2) `ack`; (3) `bash ~/.zurvan/z1b/rehearse_daemons.sh` (free, about 20 minutes: which Apple daemons the candidate leaves on 27.3); (4) `preflight`, `draft`, `seal`. Then the agent commits the manifest, rebinds both declarations (the candidate branch is rebased onto the new seal) and runs baseline then candidate (2 runs).
