@@ -88,6 +88,22 @@ See `CLAUDE.md` for the agent quickstart (commands, layout).
 Newest first. Entries older than the most recent two are archived **verbatim** in
 [docs/agents-history.md](docs/agents-history.md); append new entries here per the change protocol.
 
+### 2026-12-17 (Australia/Sydney) — Suite `cb5a63c776c3ac3a` sealed (160/80); Z3a.1 sealed HOLDOUT promotion: **FAIL** (non-inferior, no declared improvement); planner stays opt-in; registry gap fixed
+
+Raouf:
+- **Scope:** Raouf: "proceed do it" (Z3a.1 promotion), continued after the 2026-12-15e failure. Raouf ran `install 85cfb24…`, `ack`, `rehearse_daemons.sh`, `preflight`, `draft` and `seal` from `~/.zurvan/z1b/new_suite-20261215.sh` (new workspace `suite-20261215`).
+- **Rehearsal (free):** candidate processes alive 420 s after teardown were `distnoted`, `mdbulkimport`, `lsd`, `cfprefsd`, all allowed; no new worker.
+- **Seal:** sequence 9, suite `cb5a63c776c3ac3a`, accepted 337, `short: []`, every stratum 10 / 5; old suite `e5a4f5b756bff36e` (80/0) archived. seal-check 25/25; manifest signature verified; committed `0f06ec5` with `closure-baseline.json` rebound.
+- **Registry gap (`fcf9ed7`, test-first):** the first `promote` was refused `NOT_PROMOTION_ELIGIBLE`, uncharged. `eval/datasets.json` had registered no suite since `bedc01c1` (6 Oct); the closure runs used `run`, which never consults it. The new suite's HOLDOUT/RESERVE digests are registered, and `test_the_committed_registry_registers_the_committed_suite` fails whenever the committed manifest's sealed files are not.
+- **Runs (2 charged, budget 8 → 6, open incidents 0):**
+  - Baseline `0f06ec5` (hybrid): R@1 0.690, R@3 0.828, R@10 0.913, MRR 0.814; target missing 0; abstain 0/10.
+  - Candidate `4546470` (branch `z3a1-promotion`, the planner; rebased onto `fcf9ed7`, content unchanged): R@1 0.697, R@3 0.830, R@10 0.913, MRR 0.819; abstain 0/10.
+  - **Verdict FAIL:** both non-inferiority rules and the resource budget true; `improvement` false (MRR +0.005 against a lower bound of at least 0.01). Not recorded as a promotion. This is the outcome predicted in spec §12 before either run.
+- **Meaning:** the planner is no worse than hybrid on a sealed set it never saw, and slightly better near the top, but not by the declared margin. It stays opt-in (`zurvan search --plan`); default search, MCP and the Rust server are unchanged. Spec §12 and §12.1 now on `main`.
+- **Files:** `eval/z1b/manifest.json(.sig)`, `eval/z1b/declarations/closure-baseline.json`, `eval/datasets.json`, `tests/test_z1b_promotion.py`, `docs/superpowers/specs/2026-12-13-z3a-query-planner-design.md`; AGENTS.md, CHANGELOG.md, `docs/agents-history.md` (rotation). Branch-only: `scripts/z1b_candidate.py`, `tests/test_z1b_candidate_planner.py`, `eval/z1b/declarations/z3a1-candidate.json`.
+- **Verification:** the registry test failed first (`DEV` != `HOLDOUT`), then passed; `test_z1b_promotion.py`, `test_eval_datasets.py`, `test_z1b_dev.py`, `test_z1b_client.py` 234 passed, 1 skipped; `test_z1b_seal_live.py` 10 passed, 2 skipped; candidate tests 187 passed; `public_repo_guard.py`; `git diff --check`.
+- **Follow-ups:** (1) the suite has 6 runs left for a future candidate. A planner revision would be a new declared change, not a re-run. (2) Raouf: rotate the sudo password. (3) Raouf: say "push" if these local commits should be published.
+
 ### 2026-12-15e (Australia/Sydney) — Baseline HOLDOUT run on `e5a4f5b756bff36e` FAILED `SANDBOX_VIOLATION` (charged; macOS 27.3 `secd`); suite burned to 80 / 0; `secd` allowed at `85cfb24`; Z3a.1 promotion candidate built, not run
 
 Raouf:
@@ -100,18 +116,3 @@ Raouf:
 - **Files:** `scripts/eval_seal/sweep.py`, `tests/test_z1b_sweep_baseline.py`; branch-only `scripts/z1b_candidate.py`, `tests/test_z1b_candidate_planner.py`, `eval/z1b/declarations/z3a1-candidate.json`, Z3a spec §12; AGENTS.md, CHANGELOG.md, `docs/agents-history.md` (rotation).
 - **Verification:** the allow-list test failed first, then passed; `tests/test_z1b_sweep_baseline.py` + py3.9 test 113 passed; `-k z1b` in the worktree 1838 passed, 1 failed, 5 skipped. The failure, `test_plan_integrity` on the Z1b plan, needs the live store's `.private-projects`; that file passes 92/92 on `main`. `public_repo_guard.py`; `git diff --check`.
 - **Follow-ups (Raouf, in order; `~/.zurvan/z1b/new_suite-20261215.sh`, new workspace `suite-20261215`):** (1) `install 85cfb2482218a30c0f5ed21b81d389fc941d0c49`; (2) `ack`; (3) `bash ~/.zurvan/z1b/rehearse_daemons.sh` (free, about 20 minutes: which Apple daemons the candidate leaves on 27.3); (4) `preflight`, `draft`, `seal`. Then the agent commits the manifest, rebinds both declarations (the candidate branch is rebased onto the new seal) and runs baseline then candidate (2 runs).
-
-### 2026-12-15d (Australia/Sydney) — Z1b suite renewed: `e5a4f5b756bff36e` SEALED (HOLDOUT 160 / RESERVE 80, budget 8); seal-check 25/25; baseline declaration rebound; no run made
-
-Raouf:
-- **Scope:** Package B suite renewal (the 2026-12-13c follow-up). Raouf ran `install eba151b…`, `preflight` (all three author models `ok result='OK'`), `draft` and `seal` from `~/.zurvan/z1b/new_suite-20261213.sh` in a terminal. The agent did not run sudo.
-- **Seal:** sequence 7, suite `e5a4f5b756bff36e`, accepted 358, `short: []`, `burn_ledger: []`, every one of the 16 strata 10 HOLDOUT / 5 RESERVE. Rejected: reviewer 98, resolve_miss 13, corpus_quote 5, answer_leak 2, target_missing 1, unparseable 1; dev_contamination, exact_dup, near_dup and lexical_overlap 0. Models: author `claude-opus-5-5`, reviewer `claude-sonnet-5-5`, resolver `claude-haiku-5-5`. DEV digest `36c69543…` unchanged, corpus `d62c3cec…`.
-- **Old suite:** `97d564c6d51b048b` (budget 0) archived, not deleted, to `/Users/zurvaneval/retired/97d564c6d51b048b-20261213`.
-- **Broker after:** `eba151b`, not stale, budget 8, 160/80, open incidents 0, manifest valid.
-- **seal-check:** `ok: true`, 25/25.
-- **Public manifest:** copied from `/Users/Shared/zurvan-eval-inbox/public-20261213/` into `eval/z1b/manifest.json(.sig)`. `manifest.verify` against the tracked `eval/z1b/allowed_signers` passes; SHA-256 `844ca49c…`. It matches the live status (suite id, 160/80).
-- **Declaration:** `eval/z1b/declarations/closure-baseline.json` changes only its `suite_id`, before any run.
-- **Not done:** no charged run. A Z3a.1 promotion needs a baseline run on this suite and a candidate commit whose `scripts/z1b_candidate.py` answers through the planner. The adapter calls `search_hybrid` directly today, and that wiring is not designed yet.
-- **Files:** `eval/z1b/manifest.json`, `eval/z1b/manifest.json.sig`, `eval/z1b/declarations/closure-baseline.json`, AGENTS.md, CHANGELOG.md, `docs/agents-history.md` (rotation).
-- **Verification:** `tests/test_z1b_seal_live.py` 10 passed, 2 skipped; `-k z1b` 1839 passed, 5 skipped, 0 failed; seal-check 25/25; manifest signature verified; `public_repo_guard.py`; `git diff --check`.
-- **Follow-ups:** (1) Raouf: decide how a planner candidate is wired for the promotion run (spend: one baseline run plus one candidate run of 8). (2) Raouf: rotate the sudo password.

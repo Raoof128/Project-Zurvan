@@ -295,3 +295,58 @@ Z3a.1 is a new change with its own measurement, judged prospectively.
 - **What a result means:** a PASS makes Z3a.1 eligible for a sealed HOLDOUT promotion once the
   Z1b suite is renewed. It does not make the planner the default. A FAIL is reported as failed.
   Either way default search, the MCP tools and the Rust server are unchanged.
+
+## 12. Z3a.1 sealed HOLDOUT promotion (declared 15 Dec 2026, before either run)
+
+- **Suite:** `cb5a63c776c3ac3a` (sequence 9, HOLDOUT 160 / RESERVE 80, budget 8), sealed 17 Dec 2026.
+  First declared on `e5a4f5b756bff36e`, whose baseline run failed `SANDBOX_VIOLATION` (macOS 27.3
+  `secd`, allowed at `85cfb24`) and burned it to 80 / 0 before any candidate run. Only the suite id
+  changed; the wiring, declarations, runs and prediction below are as first declared.
+- **Candidate wiring (the only change):** on branch `z3a1-promotion`, `scripts/z1b_candidate.py`
+  answers through `plan_search` instead of calling `search_hybrid` directly. The view is the
+  read-only corpus mount (`ZURVAN_CORPUS`, its `search.sqlite`), the project is fixed to `zurvan`
+  (what `home_project()` returned for the DEV run; the guest has no registry), and the page caches
+  are built before the first request, as `eval_planner` built them before timing. The mapping is
+  `eval_planner`'s: the plan's results in order, and an empty answer when the status is
+  `not_found` (the grader decides abstention from the scores, so this is an abstention). No
+  fallback to hybrid is added: the candidate is the planner that passed DEV. The branch is never
+  merged to main as-is, and default search, the MCP tools and the Rust server are unchanged.
+- **Declarations:** `eval/z1b/declarations/closure-baseline.json` (role baseline) and
+  `eval/z1b/declarations/z3a1-candidate.json` (role candidate), identical except `role`: primary
+  Recall@10; critical strata `exact_identifier`, `path`, `hash`, `error_string` with margin 0.05;
+  overall margin 0.02; improvement target MRR +0.01; budgets p95 30 s, RSS 4096 MB. Nothing is
+  tuned for this candidate.
+- **Runs (2 of 8, charged):** (1) baseline: `zurvan eval z1b run --commit 0f06ec5… --suite holdout
+  --declare eval/z1b/declarations/closure-baseline.json` from a clean detached worktree at `main`.
+  (2) candidate: `zurvan eval z1b promote --commit <branch head> --declaration
+  eval/z1b/declarations/z3a1-candidate.json` from a clean detached worktree at that commit. One
+  run each. An uncharged refusal may be retried after its cause is fixed; a charged failure is
+  reported as failed and is not re-run without a new declaration.
+- **Verdict rule (broker §9.5, unchanged):** PASS needs both non-inferiority rules (paired
+  bootstrap lower bounds), the resource budget, and a promotion route. With
+  `resource_improvement` null, the only route is quality: the MRR difference's lower bound must
+  be above 0 and at least 0.01.
+- **Prediction, written before any HOLDOUT number is seen:** non-inferiority likely holds (DEV
+  had no critical-stratum loss), but the verdict is likely **FAIL on `improvement`**. On DEV the
+  candidate moved one item (MRR +0.004); a lower bound above 0.01 needs consistent gains on many
+  HOLDOUT items. A FAIL is reported as failed and leaves the planner opt-in.
+
+### 12.1 Result (17 Dec 2026): Z3a.1 promotion FAIL, as predicted
+
+- **Baseline** (`0f06ec5`, current hybrid search, charged 8 → 7): R@1 0.690, R@3 0.828, R@10 0.913,
+  MRR 0.814; target missing 0; abstain 0/10; p95 latency bucket 5 s, RSS bucket 1024 MB.
+- **Candidate** (`4546470`, the planner, charged 7 → 6): R@1 0.697, R@3 0.830, R@10 0.913, MRR 0.819;
+  target missing 0; abstain 0/10; same latency and RSS buckets.
+- **Broker verdict: FAIL.** `non_inferiority_critical` true, `non_inferiority_overall` true,
+  `resource_budget` true, `improvement` false (the MRR gain of +0.005 does not clear a lower bound
+  ≥ 0.01), `resource_improved` false. Nothing was recorded as a promotion.
+- **What it means:** on a sealed set the planner never seen in development is no worse than
+  hybrid search on any critical stratum, and slightly better at the top of the list, but not by
+  the declared margin. It stays opt-in (`zurvan search --plan`); the default does not change. Its
+  `not_found` route did not abstain on any of the 10 abstention items (0/10, the same as
+  baseline). The branch `z3a1-promotion` is kept unmerged as the record of the candidate.
+- **Procedure notes:** the first declaration's suite `e5a4f5b756bff36e` was burned by a charged
+  `SANDBOX_VIOLATION` (macOS 27.3 `secd`) before any candidate run; the suite was renewed
+  (`cb5a63c776c3ac3a`). The first `promote` was refused `NOT_PROMOTION_ELIGIBLE`, uncharged, because
+  `eval/datasets.json` never registered a suite after `bedc01c1` (fixed at `fcf9ed7` with a test);
+  the candidate was rebased onto that fix, content unchanged.
