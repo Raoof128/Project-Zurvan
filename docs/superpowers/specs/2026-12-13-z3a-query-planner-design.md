@@ -285,6 +285,43 @@ built in the clone only. Report (private): `~/.zurvan/reports/z3a-t-dev-2026-12-
   might keep most of it at a fraction of the size. That would be a new change with its own
   declaration and size measurement, never a rerun of this one with the limit moved.
 
+### 5.7.3 Z3a-H hash prefix lane (declared 18 Dec 2026, before the run)
+
+- **Why:** §5.7.2 showed all of the trigram gain came from `hash` (R@10 0.231 → 0.923), at a cost
+  of 1.70 GB. A read of the 13 DEV `hash` items on the live index (no planner run, no score)
+  found the cause. The nine items the trigram lane fixed (indexes 26–34) carry a 16-, 24- or 32-hex
+  key that never appears as a whole token in the word index (phrase query: 0 chunks) but begins a
+  longer hex token in exactly one chunk (prefix query: 1 chunk each). Indexes 35–38 carry no hex
+  key and route `semantic`; this lane cannot reach them.
+- **Honesty about the design:** the lane was designed from that DEV read, so a DEV pass checks the
+  mechanics and the gates below. It is not independent evidence of a gain. Only a sealed HOLDOUT
+  run (Z1b) is that, and spending one is a separate decision.
+- **Lane (code on branch `z3a-h-hash-prefix`):** `exact_lane.hash_prefix_hits(index_path, key)`
+  runs the FTS5 prefix query `"<key>"*` on the EXISTING `chunks_fts`. It is used only for routed
+  `hash` queries, once for each key, and only for a key of 12–64 characters, all `[0-9a-f]`; any
+  other key gives no hits and never reaches FTS5. It takes the top 200 candidates by bm25 and
+  keeps a chunk only when its text or heading contains the key, case-insensitively, up to 50
+  (the phrase lane's limits). With `plan_search(..., hash_prefix=True)`, T1 is the phrase hits
+  followed by prefix hits not already in T1, and the §11 selectivity rule applies to that T1
+  unchanged. It is off by default and adds no table, column or file.
+- **Procedure (one run, no Z3a-H-2):** capture a snapshot with `required=("wiki","search")` and
+  record the SHA-256 of its `search.sqlite`. Then run `zurvan eval planner --snapshot <snap>
+  --hash-prefix`, which scores the DEV set (`36c69543…`) two ways on that one index and one hybrid
+  cache: planner with T1 = phrase (Z3a.1), and planner with T1 = phrase + hash prefix, each
+  against the hybrid baseline. Finally record the SHA-256 again.
+- **Decision rule (the §5.7 rule, with the growth limit made exact):** adopt only if all of these
+  hold:
+  - The pooled Recall@10 of the critical strata (`exact_identifier`, `path`, `hash`,
+    `error_string`, `code`) improves by at least 0.03 over phrase-only.
+  - No critical stratum is worse.
+  - Index growth is **0 bytes** (the two SHA-256 values are equal).
+  - Every routed class's planner-own p95 stays under 500 ms (G5).
+  - Misroutes, identity violations and false not-found stay at 0.
+
+  Otherwise it is recorded as measured and not adopted. Adopting means turning `hash_prefix` on
+  in the opt-in planner (`zurvan search --plan`), with the result logged in CHANGELOG.md. Default
+  search, the MCP tools and the Rust server do not change.
+
 ## 6. Gauntlet findings (dry run, 13 Dec 2026, live store read-only)
 
 | Probe | Result | Effect on the design |
