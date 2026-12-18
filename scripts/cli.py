@@ -497,6 +497,8 @@ def _main():
     eval_planner_parser.add_argument("--dev", default=None, help="DEV jsonl (default: the registered DEV set)")
     eval_planner_parser.add_argument("--out", default=None, help="write the report here (0600)")
     eval_planner_parser.add_argument("--project", default=None, help="the snapshot's project (default: home)")
+    eval_planner_parser.add_argument("--hash-prefix", action="store_true",
+                                     help="Z3a-H: also run T1 = phrase + hash prefix, recording the index SHA-256")
     eval_z1b_parser = eval_sub.add_parser("z1b", help="Sealed evaluation client (Z1b)")
     z1b_sub = eval_z1b_parser.add_subparsers(dest="z1b_action", required=True)
     z1b_sub.add_parser("status", help="Broker status (warns BROKER_STALE)")
@@ -1186,10 +1188,16 @@ def _main():
     elif args.command == "eval" and args.action == "planner":
         import json
         from scripts import eval_planner
-        report = eval_planner.main(args.snapshot, dev=args.dev, out=args.out, project=args.project)
-        print(json.dumps({k: report[k] for k in ("baseline", "candidate", "routing", "misroutes",
-                                                 "identity_violations", "not_found", "latency_ms", "snapshot")},
-                         indent=2, sort_keys=True))
+        report = eval_planner.main(args.snapshot, dev=args.dev, out=args.out, project=args.project,
+                                   hash_prefix=args.hash_prefix)
+        keys = ("baseline", "candidate", "routing", "misroutes", "identity_violations", "not_found",
+                "latency_ms", "snapshot")
+        if args.hash_prefix:
+            shown = {v: {k: report[v][k] for k in keys} for v in ("phrase", "hash_prefix")}
+            shown["hash_prefix"]["index_sha256"] = report["hash_prefix"]["index_sha256"]
+        else:
+            shown = {k: report[k] for k in keys}
+        print(json.dumps(shown, indent=2, sort_keys=True))
     elif args.command == "eval" and args.action == "z1b":
         from scripts.z1b_client import client_cli_main
         sys.exit(client_cli_main(args))

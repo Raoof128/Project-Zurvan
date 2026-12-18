@@ -15,7 +15,8 @@ from pathlib import Path
 from scripts.direct_resolver import Resolution, resolve
 from scripts.embed import EmbeddingSpaceMismatch, EmbeddingUnavailable
 from scripts.claim_visibility import NONCURRENT, page_is_hidden
-from scripts.exact_lane import LaneUnavailable, page_chunks, path_hits, phrase_literal_hits
+from scripts.exact_lane import (LaneUnavailable, hash_prefix_hits, page_chunks, path_hits,
+                                phrase_literal_hits)
 from scripts.query_router import Route, route
 from scripts.request_context import ScopeError, check_scope
 
@@ -65,7 +66,7 @@ def _tag(chunks, tier, score=None):
 
 
 def plan_search(ctx, query: str, *, view, limit: int = 10, intent: str | None = None,
-                hybrid_fn=None, hide_root=None) -> PlanResult:
+                hybrid_fn=None, hide_root=None, hash_prefix: bool = False) -> PlanResult:
     check_scope(ctx)
     if view.project not in ctx.allowed_projects:
         raise ScopeError("OUT_OF_SCOPE", "the store view is outside the request context")
@@ -112,6 +113,13 @@ def plan_search(ctx, query: str, *, view, limit: int = 10, intent: str | None = 
     try:
         tier1 = [c for p in t1_pages for c in page_chunks(view.index_path, p, 1)]
         tier1 += phrase_literal_hits(view.index_path, r.literal)
+        if hash_prefix and r.query_class == "hash":  # Z3a-H §5.7.3; never on unless asked
+            have = {c["chunk_id"] for c in tier1}
+            for k in r.keys:
+                for c in hash_prefix_hits(view.index_path, k):
+                    if c["chunk_id"] not in have:
+                        have.add(c["chunk_id"])
+                        tier1.append(c)
     except LaneUnavailable:
         tier1, degraded = [], True
     # T1 is a search lane: a page that is no longer current knowledge is hidden, as the

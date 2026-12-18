@@ -19,8 +19,8 @@ from scripts.query_planner import plan_search
 from scripts.request_context import RequestContext
 
 
-def _plan(ctx, query, view, hybrid_fn):
-    return plan_search(ctx, query, view=view, hybrid_fn=hybrid_fn)
+def _plan(ctx, query, view, hybrid_fn, **kw):
+    return plan_search(ctx, query, view=view, hybrid_fn=hybrid_fn, **kw)
 
 
 def _to_rows(chunks) -> list:
@@ -61,7 +61,10 @@ def _snapshot_identity(snap: Path) -> dict:
     return out
 
 
-def run_dev(dev_path, snapshot_dir, *, hybrid_fn=None, project: str = "zurvan") -> dict:
+def run_dev(dev_path, snapshot_dir, *, hybrid_fn=None, project: str = "zurvan", hash_prefix: bool = False,
+            hybrid_cache: dict | None = None) -> dict:
+    """`hash_prefix` (Z3a-H §5.7.3): T1 = phrase + hash prefix. `hybrid_cache` lets two runs on one
+    snapshot share the hybrid lists, so each DEV query is embedded and scanned once."""
     from scripts import z1b_client
     snap = Path(snapshot_dir)
     view = view_for_snapshot(snap, project)
@@ -72,7 +75,7 @@ def run_dev(dev_path, snapshot_dir, *, hybrid_fn=None, project: str = "zurvan") 
         def hybrid_fn(q, n):
             return search_hybrid(q, limit=n, db_path=str(view.index_path))
 
-    cache: dict = {}
+    cache: dict = {} if hybrid_cache is None else hybrid_cache
 
     def cached(q, n):
         if (q, n) not in cache:
@@ -95,7 +98,7 @@ def run_dev(dev_path, snapshot_dir, *, hybrid_fn=None, project: str = "zurvan") 
     plans, cand_pages = [], []
 
     def candidate_search(q):
-        pr = _plan(ctx, q, view, cached)
+        pr = _plan(ctx, q, view, cached, **({"hash_prefix": True} if hash_prefix else {}))
         plans.append(pr)
         rows = [] if pr.status == "not_found" else _to_rows(pr.results)
         cand_pages.append(rows)
@@ -139,14 +142,40 @@ def run_dev(dev_path, snapshot_dir, *, hybrid_fn=None, project: str = "zurvan") 
                     "candidate_rank": c.get("rank")}
                    for i, (b, c) in enumerate(zip(base_rows, cand_rows)) if b.get("rank") != c.get("rank")],
         "snapshot": _snapshot_identity(snap),
+        "hash_prefix": bool(hash_prefix),
     }
     return report
 
 
-def main(snapshot, dev=None, out=None, project=None) -> dict:
+def _file_sha256(path) -> str | None:
+    p = Path(path)
+    if not p.is_file():
+        return None
+    h = hashlib.sha256()
+    with open(p, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def main(snapshot, dev=None, out=None, project=None, hash_prefix=False) -> dict:
+    """One DEV report; with `hash_prefix` (Z3a-H §5.7.3), two on one snapshot and one hybrid cache:
+    {"phrase": T1 = phrase only (Z3a.1), "hash_prefix": T1 = phrase + hash prefix}, the second
+    carrying the index SHA-256 before and after both runs (growth must be 0 bytes)."""
     from scripts.request_context import home_project
     from scripts.z1b_dev import dev_path
-    report = run_dev(dev or dev_path(must_exist=True), snapshot, project=project or home_project())
+    dev = dev or dev_path(must_exist=True)
+    project = project or home_project()
+    if hash_prefix:
+        index = view_for_snapshot(Path(snapshot), project).index_path
+        before, cache = _file_sha256(index), {}
+        if before is None:  # the 0-byte growth gate cannot be checked: do not start
+            raise FileNotFoundError(f"no search index in the snapshot: {index}")
+        report = {"phrase": run_dev(dev, snapshot, project=project, hybrid_cache=cache),
+                  "hash_prefix": run_dev(dev, snapshot, project=project, hybrid_cache=cache, hash_prefix=True)}
+        report["hash_prefix"]["index_sha256"] = {"before": before, "after": _file_sha256(index)}
+    else:
+        report = run_dev(dev, snapshot, project=project)
     text = json.dumps(report, indent=2, sort_keys=True)
     if out:
         out = Path(out).expanduser()

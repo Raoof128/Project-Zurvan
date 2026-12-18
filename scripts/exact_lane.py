@@ -10,6 +10,7 @@ by a `LIKE` scan of `chunks` (10 s on the live store).
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import threading
 from urllib.parse import quote
@@ -41,14 +42,34 @@ def phrase_literal_hits(index_path, literal, cap: int = 50, candidates: int = 20
     if not _usable(literal):
         return []
     lit = literal.strip()
-    phrase = '"' + lit.replace('"', '""') + '"'
-    needle = lit.lower()
+    return _verified_hits(index_path, '"' + lit.replace('"', '""') + '"', lit.lower(), cap, candidates)
+
+
+_HASH_KEY = re.compile(r"[0-9a-f]{12,64}")
+
+
+def hash_prefix_hits(index_path, key, cap: int = 50, candidates: int = 200) -> list:
+    """Z3a-H (spec §5.7.3): chunks holding a token that BEGINS with `key`, on the existing word index.
+
+    A partial hash is never a whole token, so the phrase lane finds nothing; the FTS5 prefix query
+    `"<key>"*` does. Only a 12-64 character hex key reaches FTS5; anything else gives no hits."""
+    if not isinstance(key, str):
+        return []
+    k = key.strip().lower()
+    if not _HASH_KEY.fullmatch(k):
+        return []
+    return _verified_hits(index_path, f'"{k}"*', k, cap, candidates)
+
+
+def _verified_hits(index_path, match, needle, cap, candidates) -> list:
+    """Top `candidates` FTS5 matches by bm25, kept only when the raw text or heading contains
+    `needle` (lowercase), up to `cap`."""
     try:
         con = _connect(index_path)
         try:
             ids = [r[0] for r in con.execute(
                 "SELECT chunk_id FROM chunks_fts WHERE chunks_fts MATCH ? "
-                "ORDER BY bm25(chunks_fts), chunk_id LIMIT ?", (phrase, candidates))]
+                "ORDER BY bm25(chunks_fts), chunk_id LIMIT ?", (match, candidates))]
             if not ids:
                 return []
             rows = {}
