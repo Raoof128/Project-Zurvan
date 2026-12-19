@@ -66,7 +66,7 @@ def _tag(chunks, tier, score=None):
 
 
 def plan_search(ctx, query: str, *, view, limit: int = 10, intent: str | None = None,
-                hybrid_fn=None, hide_root=None, hash_prefix: bool = False) -> PlanResult:
+                hybrid_fn=None, hide_root=None, hash_prefix: bool = True) -> PlanResult:
     check_scope(ctx)
     if view.project not in ctx.allowed_projects:
         raise ScopeError("OUT_OF_SCOPE", "the store view is outside the request context")
@@ -113,7 +113,7 @@ def plan_search(ctx, query: str, *, view, limit: int = 10, intent: str | None = 
     try:
         tier1 = [c for p in t1_pages for c in page_chunks(view.index_path, p, 1)]
         tier1 += phrase_literal_hits(view.index_path, r.literal)
-        if hash_prefix and r.query_class == "hash":  # Z3a-H §5.7.3; never on unless asked
+        if hash_prefix and r.query_class == "hash":  # Z3a-H: adopted on DEV (§5.7.4)
             have = {c["chunk_id"] for c in tier1}
             for k in r.keys:
                 for c in hash_prefix_hits(view.index_path, k):

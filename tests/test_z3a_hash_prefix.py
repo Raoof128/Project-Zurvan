@@ -130,9 +130,16 @@ def _no_hybrid(q, n):
     return []
 
 
-def test_planner_off_by_default(ctx, view):
+def test_planner_on_by_default_after_adoption(ctx, view):
+    # §5.7.4: the lane passed every §5.7.3 gate on DEV, so the opt-in planner uses it by default.
     pr = plan_search(ctx, f"which manifest hashes to {PREFIX}", view=view, hybrid_fn=_no_hybrid)
     assert pr.route.query_class == "hash"
+    assert pr.results and pr.results[0]["source_path"] == "wiki/notes/digest.md"
+
+
+def test_planner_hash_prefix_false_turns_the_lane_off(ctx, view):
+    pr = plan_search(ctx, f"which manifest hashes to {PREFIX}", view=view, hybrid_fn=_no_hybrid,
+                     hash_prefix=False)
     assert "wiki/notes/digest.md" not in _paths(pr.results)
 
 

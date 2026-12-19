@@ -46,8 +46,8 @@ def test_run_dev_report_shape_and_privacy(fake_dev, monkeypatch):
         calls.append(q)
         return [_chunk("c1", "wiki/notes/a.md")]
 
-    monkeypatch.setattr(eval_planner, "_plan", lambda ctx, q, view, hybrid_fn: eval_planner.plan_search(
-        ctx, q, view=view, hybrid_fn=hybrid_fn))
+    monkeypatch.setattr(eval_planner, "_plan", lambda ctx, q, view, hybrid_fn, **kw: eval_planner.plan_search(
+        ctx, q, view=view, hybrid_fn=hybrid_fn, **kw))
     out = eval_planner.run_dev("dev.jsonl", fake_dev, hybrid_fn=hyb, project="p")
     for key in ("baseline", "candidate", "routing", "misroutes", "not_found", "latency_ms",
                 "identity_violations", "snapshot", "movers"):
@@ -112,6 +112,21 @@ def test_hash_prefix_is_passed_to_the_planner_and_recorded(fake_dev, monkeypatch
     seen.clear()
     off = eval_planner.run_dev("dev.jsonl", fake_dev, hybrid_fn=lambda q, n: [], project="p")
     assert off["hash_prefix"] is False and seen and not any(seen)
+
+
+def test_the_phrase_variant_passes_hash_prefix_false_explicitly(fake_dev, monkeypatch):
+    # With the lane on by default in the planner, the phrase-only variant must say so, or it measures
+    # phrase + prefix twice.
+    seen = []
+    real = eval_planner.plan_search
+
+    def spy(ctx, q, **kw):
+        seen.append(kw.get("hash_prefix"))
+        return real(ctx, q, **kw)
+
+    monkeypatch.setattr(eval_planner, "plan_search", spy)
+    eval_planner.run_dev("dev.jsonl", fake_dev, hybrid_fn=lambda q, n: [], project="p")
+    assert seen and all(v is False for v in seen)
 
 
 def test_a_shared_hybrid_cache_embeds_each_query_once_across_two_runs(fake_dev):

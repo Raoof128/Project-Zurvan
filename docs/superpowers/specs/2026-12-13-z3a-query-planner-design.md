@@ -322,6 +322,37 @@ built in the clone only. Report (private): `~/.zurvan/reports/z3a-t-dev-2026-12-
   in the opt-in planner (`zurvan search --plan`), with the result logged in CHANGELOG.md. Default
   search, the MCP tools and the Rust server do not change.
 
+### 5.7.4 Z3a-H result (18–19 Dec 2026): every §5.7.3 gate passed, **adopted** in the opt-in planner
+
+- **Run:** snapshot `z3a-h-dev-20261218T014857011756Z-43730` (revision 4545, manifest `4ec5daeb…`),
+  `zurvan eval planner --hash-prefix`, DEV `36c69543…`, 190 scored items, one hybrid cache. The run
+  took about a day of wall time on a heavily loaded host (load average near 40 at the end). Report:
+  `~/.zurvan/reports/z3a-h-dev-2026-12-18.json` (private, 0600).
+
+| Gate (§5.7.3) | Phrase only (Z3a.1) | Phrase + hash prefix | Verdict |
+|---|---|---|---|
+| Critical-strata R@10, 64 pooled | 0.797 | **0.937** (+0.141, needed +0.03) | pass |
+| Any critical stratum worse | — | none (`hash` 0.231 → 0.923; the other four identical) | pass |
+| Index growth | — | **0 bytes**: SHA-256 `e20b861d…` before and after | pass |
+| Planner-own p95, slowest routed class | 94 ms | 148 ms (`error_string`; `hash` 18 ms) | pass |
+| Misroutes / identity violations / false not-found | 0 / 0 / 0 | 0 / 0 / 0 | pass |
+
+- **Where the gain is:** nine `hash` items (indexes 26–34) go from absent to rank 1, the same nine the
+  trigram lane moved (§5.7.2), at 0 bytes instead of 1.70 GB. `hash` R@1 goes from 0.154 to 0.846.
+  Indexes 35–38 still route `semantic` and are not reachable by this lane, as declared. Path index 18
+  (rank 3 → 1) moves in the phrase-only variant too, so it is not this lane's.
+- **Overall (not gated):** R@1 / R@3 / R@10 / MRR go from 0.647 / 0.742 / 0.822 / 0.733 (phrase only) to
+  0.695 / 0.789 / 0.870 / 0.780. The hybrid baseline on this snapshot is 0.642 / 0.742 / 0.822 / 0.729.
+- **Latency caveat:** the p95 values were measured under heavy host load, so they are upper bounds.
+  The 500 ms limit holds with more than 3× headroom.
+- **What adoption changed:** `plan_search(..., hash_prefix=True)` is now the default, so
+  `zurvan search --plan` uses the lane for routed `hash` queries (`hash_prefix=False` turns it off).
+  `eval planner` passes `hash_prefix` explicitly in both variants. Default search, the MCP tools and
+  the Rust server are unchanged.
+- **Not shown:** this is a DEV result on items the lane was designed from (§5.7.3). Whether it gains on
+  unseen queries is for a sealed HOLDOUT run (suite `cb5a63c7`, 6 runs left), which is a separate
+  decision and has not been spent.
+
 ## 6. Gauntlet findings (dry run, 13 Dec 2026, live store read-only)
 
 | Probe | Result | Effect on the design |

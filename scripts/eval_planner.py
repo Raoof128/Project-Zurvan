@@ -98,7 +98,7 @@ def run_dev(dev_path, snapshot_dir, *, hybrid_fn=None, project: str = "zurvan", 
     plans, cand_pages = [], []
 
     def candidate_search(q):
-        pr = _plan(ctx, q, view, cached, **({"hash_prefix": True} if hash_prefix else {}))
+        pr = _plan(ctx, q, view, cached, hash_prefix=bool(hash_prefix))
         plans.append(pr)
         rows = [] if pr.status == "not_found" else _to_rows(pr.results)
         cand_pages.append(rows)
