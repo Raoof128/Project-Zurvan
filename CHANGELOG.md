@@ -1,5 +1,16 @@
 ## Change Log
 
+### 2026-12-19 (Australia/Sydney) — Z3a-H hash prefix lane: every DEV gate passed at 0 bytes; **adopted** in the opt-in planner (`zurvan search --plan`)
+
+- **Scope:** Z3a follow-up to the Z3a-T result (2026-12-17b): a hash-only lane that needs no new index. Spec `docs/superpowers/specs/2026-12-13-z3a-query-planner-design.md` §5.7.3 (declared before the run, `a46b185`) and §5.7.4 (result).
+- **Why:** all of the trigram gain was in `hash`. The nine DEV hash items it fixed (indexes 26–34) carry a 16-, 24- or 32-hex key that is never a whole token in the word index but begins a longer hex token in exactly one chunk. An FTS5 prefix query on the existing `chunks_fts` finds that. The lane was designed from this DEV read, so the DEV pass checks mechanics; it is not independent evidence of gain.
+- **Lane:** `exact_lane.hash_prefix_hits` runs `"<key>"*` for a 12–64 character hex key only (anything else never reaches FTS5), top 200 by bm25, kept only when the text or heading contains the key, cap 50. The planner uses it for routed `hash` queries; `hash_prefix=True` is now the default in `plan_search` (`False` turns it off). `eval planner --hash-prefix` scores phrase vs phrase + prefix on one snapshot and one hybrid cache, records the index SHA-256 before and after, and refuses a snapshot with no index.
+- **Measurement (one run, snapshot `z3a-h-dev-20261218T014857011756Z-43730`, revision 4545, 190 scored DEV items):** critical-strata R@10 (64 pooled) 0.797 → **0.937** (+0.141, needed +0.03); `hash` 0.231 → 0.923 (R@1 0.154 → 0.846); the other four critical strata identical; index SHA-256 `e20b861d…` identical before and after (**0 bytes**, against trigram's 1.70 GB); worst planner-own p95 148 ms (`error_string`; `hash` 18 ms), limit 500, measured under heavy host load; misroutes, identity violations and false not-found 0. Overall R@1 / R@3 / R@10 / MRR: 0.647 / 0.742 / 0.822 / 0.733 (phrase only) → 0.695 / 0.789 / 0.870 / 0.780; the hybrid baseline on the snapshot is 0.642 / 0.742 / 0.822 / 0.729. Report `~/.zurvan/reports/z3a-h-dev-2026-12-18.json` (0600).
+- **Unchanged:** default search, the MCP tools and the Rust server (only `zurvan search --plan` calls `plan_search`). Live smoke: a 16-hex prefix of a 64-hex corpus digest comes back first as a T1 hit with `--plan`, third without.
+- **Files:** `scripts/exact_lane.py`, `scripts/query_planner.py`, `scripts/eval_planner.py`, `scripts/cli.py`, `tests/test_z3a_hash_prefix.py` (new, 27 tests), `tests/test_eval_planner.py`, the Z3a spec; commits `a46b185`, `d94f671`, `53ff092` (fast-forwarded to main). Branch `z3a-h-hash-prefix` kept.
+- **Verification:** full suite on main `PYTHONPATH=. python -m pytest -q` → 4313 passed, 9 skipped, 0 failed (1 h 30 min on a loaded host); planner/lane/resolver/router/eval/CLI tests 160 passed; `public_repo_guard.py` passed; `git diff --check` clean.
+- **Follow-ups:** whether the lane gains on unseen queries needs a sealed HOLDOUT run (suite `cb5a63c7`, 6 runs left), a separate decision not taken here. DEV hash indexes 35–38 carry no hex key and stay out of reach.
+
 ### 2026-12-17b (Australia/Sydney) — Z3a-T trigram lane measured on DEV: hash recall 0.231 → 0.923, but the index grows 1.70 GB (limit 1.0 GB): **not adopted**
 
 Raouf:
