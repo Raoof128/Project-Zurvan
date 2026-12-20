@@ -8,18 +8,28 @@ The Python server stays as the reference implementation and the fallback.
 | Tools | Engine |
 |---|---|
 | `zurvan_search`, `zurvan_context`, `zurvan_orient`, `zurvan_read_page`, `zurvan_status`, the three graph tools, all resources and prompts | Rust, native |
-| `zurvan_remember`, `zurvan_decision_add`, `zurvan_decision_set_project`, `zurvan_decision_supersede`, `zurvan_claim_add`, `zurvan_claim_show`, `zurvan_claim_history`, `zurvan_claim_supersede`, `zurvan_claim_retract`, `zurvan_question_add`, `zurvan_eval_search`, `zurvan_validate_gold` | Python, one process per call through `scripts/mcp_bridge.py` |
+| `zurvan_remember`, `zurvan_decision_add`, `zurvan_decision_set_project`, `zurvan_decision_supersede`, `zurvan_claim_add`, `zurvan_claim_supersede`, `zurvan_claim_retract`, `zurvan_question_add`, `zurvan_eval_search`, `zurvan_validate_gold` | Python, one process per call through `scripts/mcp_bridge.py` |
+| `zurvan_claim_show`, `zurvan_claim_history` | One read-only Python worker per Rust server, started on first use |
 
 Writes stay in Python on purpose: each one goes through the same
 `scripts.mcp_tools` function and the same knowledge-ledger operation boundary as
 before, so a write is still exactly one mutation attributed `writer=mcp`. The
 eval tools measure the **Python** retriever and their output says so.
 
+The read worker accepts only lookup and history requests. It reads the store
+on each call. A broken connection or a timeout discards the worker. The next
+read starts another. Queueing and I/O share a 30-second budget for claim reads.
+Each write gets 120 seconds and each evaluation gets 1,800 seconds. Termination
+allows five more seconds for the process to exit. Replies are capped at 16 MiB.
+After a write timeout, check the ledger and the destination before retrying.
+
 ## Build
 
 ```bash
 cargo build --release --manifest-path rust/zurvan-mcp/Cargo.toml
 ```
+
+Both engines use `rust/zurvan-mcp/instructions.md`. Python reads it at startup. Rust embeds it at compile time, so rebuild after editing it and reconnect clients to the new executable.
 
 The binary is `rust/zurvan-mcp/target/release/zurvan-mcp` (about 10 MB). It
 uses cached model weights for native retrieval. The Python bridge handles claim history and lookup as well as writes and evaluations. Query embeddings use the
@@ -62,7 +72,9 @@ python scripts/e2e_mcp_smoke.py --server rust/zurvan-mcp/target/release/zurvan-m
 graph, the ledger, the model, the vector cache, the write bridge and both MCP
 lifecycles; every non-OK line is followed by a `fix:` line. `self-test` drives
 the binary over stdio and never writes. `python scripts/doctor_mcp.py --engine
-rust` runs the same doctor.
+rust` runs the same doctor. For Python, run `python scripts/doctor_mcp.py`
+with the client environment. The check opens the selected search and graph
+databases read-only and fails if either required table is inaccessible.
 
 To compare the two servers on your own store (read-only; writes use throwaway
 stores the harness creates and removes):
@@ -71,8 +83,7 @@ stores the harness creates and removes):
 python scripts/mcp_parity.py --root "$PWD" --only listing,status,graph,search_hybrid
 ```
 
-The console and the report (`~/.zurvan/parity/<time>.json`) carry case ids,
-verdicts and sizes only — never page content, never an instrument query.
+The default output and JSON report show case IDs, verdicts and counts. Keep `--show-diff` local because it can print private page contents. The two evaluation tools identify the Python reference retriever in Rust replies. The parity check expects that prefix and compares the rest of the response.
 
 ## Roll back
 
@@ -86,18 +97,25 @@ Paste the printed Python entry back and restart the client.
 
 - `initialize` carries server **instructions** (the workflow, the paging
   contract, the write rules) — the Python server now sends the same text.
-- Search, context and orient results start with a **revision stamp**:
+- Search and context can start with a **revision stamp**. Orientation shows it after the freshness line. For example,
   `[index rev 745 built 2026-10-18T08:23Z · ledger rev 758 · 13 writes since · 18 files newer]`.
   It says what the index was built from, not that it is complete. `ZURVAN_MCP_STAMP=0` removes it.
 - Successful writes end with `Ledger revision: N`, the revision that call
   minted; a write that minted nothing (a refused claim, a bad slug) has no
   such line.
-- Error texts are returned with **`isError: true`** (the Python server returns them unflagged).
+- Both servers set `isError` on tool failures. A valid page can begin with
+  `Error` or `Failed to`. Check the flag before interpreting the text.
+- `zurvan_read_page` counts Unicode code points after newline conversion.
+  The first call honours `limit`, up to 24,000 characters. A complete first
+  page fits without a header. Otherwise the header gives the character range
+  and, when more remains, the next `offset`. Restart at zero if the file changes.
+  Each process retains up to 128 seek positions keyed by file generation.
 - **Progress notifications** when a call carries a `progressToken`: write and
   eval calls tick every 2 s, a first hybrid search reports the vector-cache build
   and the model load.
 - `zurvan_status` adds `Serving:`, `Ledger:`, `Model:` and `Vector cache:` lines.
-  In the 19 December source, ready means the loaded map matches the displayed
+  The freshness line follows `ZURVAN_SEARCH_DB`. During model startup status
+  can show `Model: loading`. A ready vector cache means the loaded map matches the displayed
   index generation, embedding space and expected embedding count. A same-size
   replacement needs its own map. Checking status does not build vectors.
 - **Reads are allow-listed.** `zurvan_read_page`, every `zurvan://` file
@@ -106,9 +124,9 @@ Paste the printed Python entry back and restart the client.
   filesystem stores, minus `docs/evaluation/retrieval/` (retriever reports,
   excluded from the index too). Since 2026-10-20 the Python server applies
   the same allow-list (IOU-5), so the two servers refuse the same paths.
-- **Invalid UTF-8 late in a file:** Rust decodes the whole file and reports
-  it as binary; Python decodes lazily and can serve a slice that ends before
-  the bad bytes. Treat a binary answer as "not a text page".
+- Both readers stream page slices. A later slice can encounter invalid UTF-8
+  even if earlier calls succeeded. Stop on a decoding error and check the
+  original file before treating the returned slices as a complete page.
 
 ## Operations
 

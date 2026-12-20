@@ -9,9 +9,8 @@ same requests on the same store, and compare what an agent would see.
 A defaults to the Python server, B to the Rust release binary. Exit 0 iff no
 case FAILs. Design: docs/superpowers/specs/2026-10-19-rust-mcp-server-design.md §9.
 
-PRIVACY. The live store holds private pages, and the read-gate group reads
-paths (sources/, .claude/, .remember/) the Python server still serves. Nothing
-read from a server is ever printed or written: the console and the report carry
+PRIVACY. The live store holds private pages. The read gate must refuse
+protected paths on both servers. The standard console and report carry only
 case ids, verdicts, sizes and diff-line COUNTS only. Case ids never contain a
 query text (instrument items are named by index) or a private file name
 (`sources#0`). `--show-diff` prints diffs to the terminal for local debugging
@@ -45,16 +44,20 @@ GROUPS = ("listing", "status", "read_page", "read_gate", "graph", "search_hybrid
 # (design §7.8 stamp, §7A status lines, §7.9 write revision).
 # "[live files " and "[index unavailable ": the F6 stamp names what a keyword
 # search or a missing-index call actually served instead of the index path.
-STRIP_PREFIXES = ("[index rev ", "[live files ", "[index unavailable ", "Serving: ", "Model: ", "Vector cache: ", "Ledger: ", "Ledger revision: ")
+STAMP = ("[index rev ", "[live files ", "[index unavailable ")
 _RELATION_SUFFIX = re.compile(r"( - (?:incoming|outgoing):\S+| \((?:incoming|outgoing):[^)]*\))$")
 
 
-def is_error_text(s: str) -> bool:
-    return s.startswith("Error") or s.startswith("Failed to")
-
-
 def normalise(group: str, text: str) -> str:
-    lines = [l for l in text.split("\n") if not l.startswith(STRIP_PREFIXES)]
+    lines = text.split("\n")
+    if group == "status":
+        lines = [line for line in lines if not line.startswith(("Serving: ", "Model: ", "Vector cache: ", "Ledger: "))]
+    elif group == "writes" and re.fullmatch(r"Ledger revision: \d+", lines[-1]):
+        lines.pop()
+    elif group in {"search_keyword", "search_hybrid", "context", "orient"}:
+        pos = int(group == "orient" and lines[0].startswith("Search index: "))
+        if pos < len(lines) and lines[pos].startswith(STAMP):
+            lines.pop(pos)
     if group == "graph_expand":
         return "\n".join(sorted(_RELATION_SUFFIX.sub("", l) for l in lines))
     if group == "context":
@@ -174,8 +177,8 @@ def read_page_cases(root: Path) -> list[Case]:
     cases = []
     for path in ("wiki/index.md", "README.md", "AGENTS.md", "docs/API.md", "eval/README.md"):
         cases.append(tool(f"read_page:{path}@0", "read_page", "zurvan_read_page", {"path": path}))
-    for off, lim in ((24000, 24000), (1, 7), (10**9, 10)):
-        cases.append(tool(f"read_page:wiki/index.md@{off}", "read_page", "zurvan_read_page",
+    for off, lim in ((0, 3), (24000, 24000), (1, 7), (10**9, 10)):
+        cases.append(tool(f"read_page:wiki/index.md@{off}" + ("+3" if off == 0 else ""), "read_page", "zurvan_read_page",
                           {"path": "wiki/index.md", "offset": off, "limit": lim}))
     for path in ("wiki/missing-parity-zz.md", "/etc/passwd", "../outside.md", "raw/x.md", "Raw/x.md"):
         cases.append(tool(f"read_page:{path}", "read_page", "zurvan_read_page", {"path": path}))
@@ -187,22 +190,16 @@ def read_page_cases(root: Path) -> list[Case]:
 
 
 def read_gate_cases(root: Path) -> list[Case]:
-    """Paths the 2026-10-19 probe read through the Python server. B must refuse;
-    A serving them is the known gap (IOU-5), reported, never passed."""
-    def gate(a: str, b: str, path: str) -> bool:
-        return b == unsafe_path_error(path) and not a.startswith("Error: Path")
-
+    """Both servers must refuse every protected path."""
     named = [".git/HEAD", "wiki/../.git/config", ".claude/settings.json", ".remember/now.md",
              "data/registry.sqlite", "scripts/cli.py"]
-    cases = [tool(f"read_gate:{p}", "read_gate", "zurvan_read_page", {"path": p},
-                  expected_divergence=lambda a, b, p=p: gate(a, b, p)) for p in named]
+    cases = [tool(f"read_gate:{p}", "read_gate", "zurvan_read_page", {"path": p}) for p in named]
     for label, sub in (("sources", "sources"), ("wiki/traces", "wiki/traces")):
         d = root / sub
         first = next((f for f in sorted(d.glob("*.md"))), None) if d.is_dir() else None
         if first is not None:
             rel = f"{sub}/{first.name}"
-            cases.append(tool(f"read_gate:{label}#0", "read_gate", "zurvan_read_page", {"path": rel},
-                              expected_divergence=lambda a, b, p=rel: gate(a, b, p)))
+            cases.append(tool(f"read_gate:{label}#0", "read_gate", "zurvan_read_page", {"path": rel}))
     return cases
 
 
@@ -351,20 +348,28 @@ def run_writes(args, env: dict) -> list[dict]:
         for side, store in stores.items():
             e = {**env, "ZURVAN_ROOT": str(store), "ZURVAN_MCP_READONLY": "0"}
             peers[side] = Peer(args.a if side == "a" else args.b, e, args.protocol)
+        from scripts.knowledge_revision import current
+
         for label, name, targs in calls:
+            before = current(stores["b"]).revision if (stores["b"] / "data/registry.sqlite").exists() else 0
             case = tool(f"writes:{label}", "writes", name, targs)
-            ta, _, _ = observe(peers["a"], case)
+            ta, a_flag, _ = observe(peers["a"], case)
             tb, b_flag, _ = observe(peers["b"], case)
-            verdict, diff = compare(case, ta, tb, b_flag)
+            verdict, diff = compare(case, ta, tb, a_flag, b_flag)
+            after = current(stores["b"]).revision
+            minted = label in {"remember", "decision_add", "claim_add", "question_add"}
+            stamp = re.search(r"\nLedger revision: (\d+)$", tb)
+            if after != before + int(minted) or (int(stamp[1]) if stamp else None) != (after if minted else None):
+                verdict = "FAIL"
             if "SECRET" in ta or "SECRET" in tb:
                 verdict = "FAIL"  # a refused source must never be quoted back
             rows.append({"case_id": case.case_id, "group": "writes", "verdict": verdict,
                          "a_chars": len(ta), "b_chars": len(tb), "diff_lines": diff})
         # A symlink planted at a fixed resource is refused by both readers.
         case = Case("writes:static_resource_symlink_refused", "writes", "resources/read", {"uri": "zurvan://wiki/overview"})
-        ta, _, _ = observe(peers["a"], case)
+        ta, a_flag, _ = observe(peers["a"], case)
         tb, b_flag, _ = observe(peers["b"], case)
-        verdict, diff = compare(case, ta, tb, b_flag)
+        verdict, diff = compare(case, ta, tb, a_flag, b_flag)
         if "SECRET" in ta or "SECRET" in tb or not tb.startswith("Error"):
             verdict = "FAIL"
         rows.append({"case_id": case.case_id, "group": "writes", "verdict": verdict,
@@ -380,8 +385,8 @@ def run_writes(args, env: dict) -> list[dict]:
                         {"pages": [str(stores[side] / "wiki" / "decisions" / page)], "project": "acme"})
             text, flag, _ = observe(peers[side], case)
             texts[side] = (text.replace(str(stores[side].resolve()), "<STORE>").replace(str(stores[side]), "<STORE>"), flag)
-        (ta, _), (tb, b_flag) = texts["a"], texts["b"]
-        verdict, diff = compare(case, ta, tb, b_flag)
+        (ta, a_flag), (tb, b_flag) = texts["a"], texts["b"]
+        verdict, diff = compare(case, ta, tb, a_flag, b_flag)
         if ta.startswith("Error"):
             verdict = "FAIL"  # the success path is the one under test
         rows.append({"case_id": case.case_id, "group": "writes", "verdict": verdict,
@@ -393,9 +398,9 @@ def run_writes(args, env: dict) -> list[dict]:
                                 ("writes:decision_supersede_unknown", {"old": page[:-3], "new": "no-such-decision",
                                                                        "reason": "r"}, "Error: DECISION_UNKNOWN")):
             case = tool(cid, "writes", "zurvan_decision_supersede", targs)
-            ta, _, _ = observe(peers["a"], case)
+            ta, a_flag, _ = observe(peers["a"], case)
             tb, b_flag, _ = observe(peers["b"], case)
-            verdict, diff = compare(case, ta, tb, b_flag)
+            verdict, diff = compare(case, ta, tb, a_flag, b_flag)
             if not (ta.startswith(code) and tb.startswith(code)):
                 verdict = "FAIL"
             rows.append({"case_id": case.case_id, "group": "writes", "verdict": verdict,
@@ -436,8 +441,8 @@ def run_writes(args, env: dict) -> list[dict]:
                 case = tool(f"writes:{label}", "writes", name, mk(ids[side]))
                 text, flag, _ = observe(peers[side], case)
                 texts[side] = (_mask(text), flag)
-            (ta, _), (tb, b_flag) = texts["a"], texts["b"]
-            verdict, diff = compare(case, ta, tb, b_flag)
+            (ta, a_flag), (tb, b_flag) = texts["a"], texts["b"]
+            verdict, diff = compare(case, ta, tb, a_flag, b_flag)
             if "SECRET" in ta or "SECRET" in tb:
                 verdict = "FAIL"
             rows.append({"case_id": case.case_id, "group": "writes", "verdict": verdict,
@@ -473,8 +478,8 @@ def run_writes(args, env: dict) -> list[dict]:
         for side in ("a", "b"):
             page = next((fs[side] / "wiki" / "decisions").glob("subject-from-cwd*.md"), None)
             stamp[side] = next((l for l in page.read_text().splitlines() if l.startswith("project:")), None) if page else None
-        (ta, _), (tb, b_flag) = texts["a"], texts["b"]
-        verdict, diff = compare(case, ta, tb, b_flag)
+        (ta, a_flag), (tb, b_flag) = texts["a"], texts["b"]
+        verdict, diff = compare(case, ta, tb, a_flag, b_flag)
         if stamp["a"] != stamp["b"] or stamp["a"] is None:
             verdict = "FAIL"
         rows.append({"case_id": case.case_id, "group": "writes", "verdict": verdict,
@@ -488,9 +493,9 @@ def run_writes(args, env: dict) -> list[dict]:
         for side in ("a", "b"):
             peers[side] = Peer(args.a if side == "a" else args.b, {**env, "ZURVAN_ROOT": str(ro[side]), "ZURVAN_MCP_READONLY": "1"}, args.protocol)
         case = tool("writes:readonly_refusal", "writes", "zurvan_question_add", {"question": "q?", "reason": "r", "tags": []})
-        ta, _, _ = observe(peers["a"], case)
+        ta, a_flag, _ = observe(peers["a"], case)
         tb, b_flag, _ = observe(peers["b"], case)
-        verdict, diff = compare(case, ta, tb, b_flag)
+        verdict, diff = compare(case, ta, tb, a_flag, b_flag)
         if _ledger_rows(ro["a"]) or _ledger_rows(ro["b"]):
             verdict = "FAIL"
         rows.append({"case_id": case.case_id, "group": "writes", "verdict": verdict,
@@ -575,7 +580,7 @@ CASE_BUILDERS: dict[str, Callable[[Path], list[Case]]] = {
 # ---------------------------------------------------------------------------
 
 def observe(peer: Peer, case: Case) -> tuple[str, Any, float]:
-    """(comparable text, B-side isError or None, seconds)."""
+    """(comparable text, error and structured response or None, seconds)."""
     t0 = time.perf_counter()
     if case.method == "<initialize>":
         res = peer.initialize.get("result", {})
@@ -587,7 +592,12 @@ def observe(peer: Peer, case: Case) -> tuple[str, Any, float]:
     res = msg["result"]
     if case.method == "tools/call":
         text = "\n".join(c.get("text", "") for c in res.get("content", []))
-        return text, res.get("isError"), dt
+        structured = res.get("structuredContent")
+        # Compare redundant wrappers against each peer's own text before
+        # normalising intentional differences such as store-specific paths.
+        if structured == {"result": text}:
+            structured = ("text",)
+        return text, (res.get("isError", False), structured), dt
     if case.method == "resources/read":
         return "\n".join(c.get("text", "") for c in res.get("contents", [])), None, dt
     if case.method == "prompts/get":
@@ -597,12 +607,35 @@ def observe(peer: Peer, case: Case) -> tuple[str, Any, float]:
     return json.dumps(res.get(key), sort_keys=True), None, dt
 
 
-def compare(case: Case, a: str, b: str, b_flag) -> tuple[str, int]:
+def compare(case: Case, a: str, b: str, a_flag, b_flag) -> tuple[str, int]:
     na, nb = normalise(case.norm or case.group, a), normalise(case.norm or case.group, b)
     diff = sum(1 for l in difflib.unified_diff(na.split("\n"), nb.split("\n"), lineterm="", n=0)
                if l.startswith(("+", "-")) and not l.startswith(("+++", "---")))
-    if case.method == "tools/call" and b_flag is not None and bool(b_flag) != is_error_text(b):
-        return "FAIL", max(diff, 1)  # A5: B must flag exactly its error texts
+    if case.method == "tools/call" and (a_flag != b_flag or a_flag is None):
+        return "FAIL", max(diff, 1)
+    if case.method == "tools/call":
+        failed, payload = a_flag
+        if not isinstance(failed, bool):
+            return "FAIL", max(diff, 1)
+        if failed:
+            if payload is not None:
+                return "FAIL", max(diff, 1)
+        elif case.params["name"] == "zurvan_graph_stats":
+            if not isinstance(payload, dict) or set(payload) != {"nodes", "edges"}:
+                return "FAIL", max(diff, 1)
+        elif payload != ("text",):
+            return "FAIL", max(diff, 1)
+        if case.group == "read_gate" and (
+            not failed or a != unsafe_path_error(case.params["arguments"]["path"])
+        ):
+            return "FAIL", max(diff, 1)
+        if case.group == "writes":
+            success = case.case_id.split(":", 1)[1] in {
+                "remember", "decision_add", "claim_add", "question_add", "decision_set_project",
+                "claim_supersede", "claim_show", "claim_history", "decision_add_no_project_foreign_cwd",
+            }
+            if failed == success:
+                return "FAIL", max(diff, 1)
     if na == nb:
         return "PASS", 0
     if case.group == "search_hybrid" and near_tie_only(na, nb):
@@ -660,7 +693,7 @@ def main(argv=None) -> int:
         for case in cases:
             ta, a_flag, da = observe(a, case)
             tb, b_flag, db = observe(b, case)
-            verdict, diff = compare(case, ta, tb, b_flag)
+            verdict, diff = compare(case, ta, tb, a_flag, b_flag)
             if case.group.startswith("search_") and ":instrument#" in case.case_id:
                 index = int(case.case_id.rsplit("#", 1)[1])
                 metric_rows.setdefault(case.group, []).append((index, normalise(case.group, ta), normalise(case.group, tb)))

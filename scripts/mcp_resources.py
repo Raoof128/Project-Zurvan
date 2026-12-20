@@ -1,6 +1,7 @@
 import os
-from scripts import mcp_security
-from scripts.mcp_security import readable_target
+from collections import OrderedDict
+from threading import Lock
+from scripts.mcp_security import ToolFailure, readable_target
 from scripts.graph_query import get_stats
 from scripts.config import PROJECT_ROOT
 
@@ -57,34 +58,54 @@ def resource_graph_stats() -> str:
 def resource_eval_baseline() -> str:
     return get_static_resource("eval/README.md")
 
-def read_file_slice(path: str, offset: int = 0, limit: int = 24000) -> str:
-    """Return one character slice of a safe file, with a header naming the next.
+# TextIO cookies preserve decoder state across CRLF and multibyte characters.
+# Neither an open handle nor any page contents are retained between calls.
+_CURSORS = OrderedDict()
+_CURSOR_LOCK = Lock()
 
-    The size guard in resource_file refuses an oversized file outright, which
-    made large pages unreadable rather than merely expensive. Slicing keeps the
-    per-call bound while leaving every byte reachable.
-    """
-    abs_path = readable_target(path, _allow_raw(), PROJECT_ROOT)
-    if abs_path is None:
-        return UNSAFE_PATH_ERROR.format(path)
-    if not os.path.exists(abs_path):
-        return f"Error: File {path} not found. Locate it with zurvan_search first."
 
+def read_file_slice(path: str, offset: int = 0, limit: int = 24000, *, whole_if_fits=False) -> str:
+    """Read at most limit characters plus one lookahead from a checked file."""
+    target = readable_target(path, _allow_raw(), PROJECT_ROOT)
+    if target is None:
+        return ToolFailure(UNSAFE_PATH_ERROR.format(path))
     try:
-        with open(abs_path, "r", encoding="utf-8") as fh:
-            fh.read(offset)
+        with open(target, "r", encoding="utf-8") as fh:
+            st = os.fstat(fh.fileno())
+            version = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+            with _CURSOR_LOCK:
+                cookie = _CURSORS.get((version, offset))
+            if cookie is not None:
+                fh.seek(cookie)
+            else:
+                remaining = offset
+                while remaining:
+                    block = fh.read(min(remaining, 16384))
+                    if not block:
+                        break
+                    remaining -= len(block)
             chunk = fh.read(limit)
+            cookie = fh.tell()
             more = bool(fh.read(1))
+    except FileNotFoundError:
+        return ToolFailure(f"Error: File {path} not found. Locate it with zurvan_search first.")
     except UnicodeDecodeError:
-        return "Error: File appears to be binary."
-    except Exception as e:
-        return f"Error reading file: {e}"
+        return ToolFailure("Error: File appears to be binary.")
+    except (OSError, ValueError) as exc:
+        return ToolFailure(f"Error reading file: {exc}")
 
+    if whole_if_fits and not offset and not more:
+        return chunk
     if not chunk:
         return f"[end of {path} — offset {offset} is past the end]"
-    header = f"[{path} — characters {offset}-{offset + len(chunk)}]"
+    end = offset + len(chunk)
+    header = f"[{path} — characters {offset}-{end}]"
     if more:
-        header += f" More: call again with offset={offset + len(chunk)}."
+        with _CURSOR_LOCK:
+            _CURSORS[version, end] = cookie
+            if len(_CURSORS) > 128:
+                _CURSORS.popitem(last=False)
+        header += f" More: call again with offset={end}."
     return header + "\n" + chunk
 
 

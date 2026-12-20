@@ -189,11 +189,12 @@ fn read_page_errors_are_flagged() {
     let text = "Error: Path .git/HEAD failed safety checks (no absolute paths, no '../', raw/ blocked).";
     assert_eq!(r["content"][0]["text"], json!(text), "{r}");
     assert_eq!(r["isError"], json!(true));
-    assert_eq!(r["structuredContent"], json!({"result": text}));
+    assert!(r.get("structuredContent").is_none());
     let ok = s.call("zurvan_read_page", json!({"path": "wiki/index.md"}));
     assert_eq!(ok["content"][0]["text"], json!("# Index\n"));
     assert_ne!(ok["isError"], json!(true));
     let missing = s.call("zurvan_read_page", json!({"path": "wiki/missing.md"}));
+    assert_eq!(missing["isError"], true);
     assert_eq!(missing["content"][0]["text"], json!("Error: File wiki/missing.md not found. Locate it with zurvan_search first."));
 }
 
@@ -238,4 +239,28 @@ fn range_violation_shape() {
     assert!(missing["content"][0]["text"].as_str().unwrap().contains("\nquery\n  Field required"), "{missing}");
     let bad_enum = s.call("zurvan_remember", json!({"type": "bogus", "title": "t", "body": "b", "tags": []}));
     assert!(bad_enum["content"][0]["text"].as_str().unwrap().starts_with("Error executing tool zurvan_remember: 1 validation error"));
+}
+
+
+#[test]
+fn page_limits_are_unicode_and_cursors_follow_file_replacement() {
+    let mut s = Server::spawn();
+    s.init_legacy();
+    let p = s._root.path().join("wiki/index.md");
+    for text in ["Error handling\n", "Failed to reproduce", "Error: File too large"] {
+        std::fs::write(&p, text).unwrap();
+        let r = s.call("zurvan_read_page", json!({"path":"wiki/index.md"}));
+        assert_eq!(r["isError"], false);
+        assert_eq!(r["structuredContent"]["result"], text);
+    }
+    std::fs::write(&p, format!("🦀\r\né{}", "x".repeat(300_000))).unwrap();
+    let r = s.call("zurvan_read_page", json!({"path":"wiki/index.md","limit":2}));
+    assert!(r["content"][0]["text"].as_str().unwrap().ends_with("offset=2.\n🦀\n"));
+    let next = || json!({"path":"wiki/index.md","offset":2,"limit":2});
+    let r = s.call("zurvan_read_page", next());
+    assert!(r["content"][0]["text"].as_str().unwrap().ends_with("\néx"));
+    std::fs::write(p.with_extension("tmp"), "abcd").unwrap();
+    std::fs::rename(p.with_extension("tmp"), &p).unwrap();
+    let r = s.call("zurvan_read_page", next());
+    assert!(r["content"][0]["text"].as_str().unwrap().ends_with("\ncd"));
 }

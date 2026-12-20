@@ -24,7 +24,8 @@ Zurvan is built on a **local-first, markdown-centric** philosophy. It is designe
   - `search.sqlite`: FTS5 text search and semantic embedding index.
   - `graph.sqlite`: Local knowledge graph mapping edges (wikilinks, frontmatter).
   - `image_manifest.json`: Catalogue of all image files detected during ingestion (pending-visual status).
-- `scripts/`: The core logic. See `docs/workflows_and_plans.md` for python script details.
+- `scripts/` contains the CLI, [Python MCP server](API.md#exposed-mcp-tools) and ledger operations.
+- `rust/zurvan-mcp/` contains the [native MCP server](mcp/rust-server.md#what-runs-where). It serves search, graph and page reads directly. Claim lookups reuse a read-only Python process. Each mutation enters the Python ledger through a separate process.
 - `eval/`: Retrieval evaluation harness.
 
 ## Publication and freshness

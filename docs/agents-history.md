@@ -8,6 +8,33 @@ Entries move here verbatim from [AGENTS.md](../AGENTS.md). Links inside the orig
 - [Publication checks](TESTING.md#package-d-publication-checks), [Rust server design](superpowers/specs/2026-10-19-rust-mcp-server-design.md) and [upgrade roadmap](superpowers/specs/2026-10-22-zurvan-audit-and-upgrade-roadmap.md)
 - [Boundary closure](boundary-v1-closure.md) and [archive](agents-history.md)
 
+### 2026-12-20g (Australia/Sydney) — MCP reader and bridge reliability
+
+Raouf:
+- **Scope** — Resolve the MCP audit findings across the Python and Rust servers.
+- **Summary** — Honour the first page limit and reuse seek positions only within a file generation. Report failures explicitly, use the selected search index for freshness and keep model status responsive. Reuse a read-only worker for claim lookups, bound bridge I/O and keep each mutation in a separate process. Check generated commands, schema coverage, error flags and write revisions.
+- **Files** — MCP handlers and diagnostics, Rust server and protocol tests, Python contract tests, operator guides and status index.
+- **Verification** — All 157 Rust release tests passed with ignored tests enabled. Clippy passed with warnings denied. Both protocols reconstructed Unicode pages and checked missing indexes over stdio. A disposable store confirmed cache invalidation after index replacement.
+- **Follow-ups** — Restart long-lived clients after installing a new binary. Keep the previous executable available for rollback.
+
+### 2026-12-20f (Australia/Sydney) — Cross-project documentation checks
+
+Raouf:
+- **Scope** — Check how the operator guides select stores and handle partial search results.
+- **Summary** — Dispatch refresh commands explicitly to the registered checkout. Explain hybrid warnings, decision comparison rules, local evidence review and the limits of the CLI version label.
+- **Files** — Federation, decisions, evidence and release guides, agent archive and change logs.
+- **Verification** — All 62 selected workspace, federation, decision, policy, evidence and status tests passed. The updated command examples parsed against the current CLI.
+- **Follow-ups** — Keep federated output private and check warnings before relying on project coverage.
+
+### 2026-12-20e (Australia/Sydney) — Zurvan skill and documentation audit
+
+Raouf:
+- **Scope** — Review the public documentation and align the Zurvan skill for Codex and Claude Code.
+- **Summary** — Document managed writes, project selection, refresh verification, the actual MCP surface and archive limits. Correct setup, publication and recovery examples. Record the sealed planner result and preserve dated evidence. Add working links for entries archived verbatim.
+- **Files** — Shared skill, README, agent instructions, operator guides, workflow examples, status receipts and generated index, changelog and archive.
+- **Verification** — Audited 128 Markdown files and five structured documentation files. Checked 37 public URL destinations. Both clients listed the updated skill. Both servers listed 20 tools, six fixed resources, one resource template and four prompts. An isolated first build indexed 4,937 chunks and returned the ingested example. After supplying the local audit inputs, 320 targeted tests passed. Both additional offline MiniLM lifecycle tests passed.
+- **Follow-ups** — Historical command fragments remain as evidence. Use the current guides for execution. The separate Rust candidate still requires deployment qualification.
+
 ### 2026-12-20d (Australia/Sydney) — Faster first search after publication
 
 Raouf:

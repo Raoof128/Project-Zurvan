@@ -42,6 +42,10 @@ def is_safe_path(target_path: str, allow_raw: bool = False) -> bool:
 
     return True
 
+class ToolFailure(str):
+    """A displayable failure. Page contents are always ordinary strings."""
+
+
 def enforce_read_only(func):
     """
     Decorator to block write tools unless MCP is explicitly in write mode.
@@ -54,7 +58,7 @@ def enforce_read_only(func):
     def wrapper(*args, **kwargs):
         readonly = os.environ.get("ZURVAN_MCP_READONLY", "1").strip()
         if readonly != "0":
-            return "Error: MCP server is in read-only mode (set ZURVAN_MCP_READONLY=0 to enable writes). Write operation blocked."
+            return ToolFailure("Error: MCP server is in read-only mode (set ZURVAN_MCP_READONLY=0 to enable writes). Write operation blocked.")
         return func(*args, **kwargs)
     return wrapper
 

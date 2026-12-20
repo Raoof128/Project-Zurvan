@@ -40,11 +40,9 @@ fn parse_naive(s: &str) -> Option<NaiveDateTime> {
         .find_map(|f| NaiveDateTime::parse_from_str(s, f).ok())
 }
 
-/// `_index_staleness`: newest `indexed_at` in `<root>/data/search.sqlite`
-/// (Python ignores ZURVAN_SEARCH_DB here) against each corpus file's mtime as
-/// a LOCAL naive datetime, exactly as `datetime.fromtimestamp` gives it.
+/// Compare the selected index with local corpus modification times.
 pub fn freshness(cfg: &Config, cache: &MetaCache) -> Freshness {
-    let g = generation(&cfg.root.join("data").join("search.sqlite")).ok();
+    let g = generation(&cfg.search_db).ok();
     if let Some((at, seen, f)) = cache.freshness.lock().unwrap().as_ref() {
         if at.elapsed() < FRESHNESS_REUSE && *seen == g {
             return f.clone();
@@ -56,15 +54,11 @@ pub fn freshness(cfg: &Config, cache: &MetaCache) -> Freshness {
 }
 
 fn compute_freshness(cfg: &Config, cache: &MetaCache) -> Freshness {
-    let db = cfg.root.join("data").join("search.sqlite");
+    let db = &cfg.search_db;
     if !db.exists() {
         return Freshness::Missing;
     }
-    let newest = if db == cfg.search_db {
-        cache.index(cfg).ok().and_then(|m| m.max_indexed_at.clone())
-    } else {
-        MetaCache::default().index_at(&db).ok().and_then(|m| m.max_indexed_at.clone())
-    };
+    let newest = cache.index(cfg).ok().and_then(|m| m.max_indexed_at.clone());
     let Some(newest) = newest else { return Freshness::Unreadable };
     let Some(indexed_at) = parse_naive(&newest) else {
         if DateTime::parse_from_rfc3339(&newest).is_ok() {

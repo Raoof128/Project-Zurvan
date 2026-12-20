@@ -14,6 +14,7 @@ Tests:
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sys
 import shutil
@@ -33,6 +34,14 @@ SERVER_CMD: list[str] = [sys.executable, str(SERVER)]
 
 
 REQUIRED_TOOLS = {
+    "zurvan_orient",
+    "zurvan_read_page",
+    "zurvan_status",
+    "zurvan_decision_supersede",
+    "zurvan_claim_supersede",
+    "zurvan_claim_retract",
+    "zurvan_claim_show",
+    "zurvan_claim_history",
     "zurvan_search",
     "zurvan_context",
     "zurvan_graph_stats",
@@ -115,6 +124,7 @@ async def start_session(readonly: bool = True, root: str | None = None):
     )
     if root:
         env["ZURVAN_ROOT"] = root
+        env.pop("ZURVAN_SEARCH_DB", None)
     # The Rust server's write tools run through scripts/mcp_bridge.py with this interpreter.
     env.setdefault("ZURVAN_PYTHON", sys.executable)
 
@@ -131,7 +141,9 @@ async def start_session(readonly: bool = True, root: str | None = None):
 async def expect_tool(session: ClientSession, name: str, args: dict[str, Any]) -> str:
     result = await session.call_tool(name, args)
     text = result_text(result)
-    if getattr(result, "isError", False) or text.lstrip().startswith(("Error:", "Failed to ")):
+    if getattr(result, "isError", getattr(result, "is_error", False)) or (
+        name != "zurvan_read_page" and text.lstrip().startswith(("Error:", "Failed to "))
+    ):
         raise AssertionError(f"{name} returned a tool error")
     if not text.strip():
         raise AssertionError(f"{name} returned empty output")
@@ -190,6 +202,12 @@ async def expect_prompt(session: ClientSession, name: str) -> str:
     return text
 
 
+def check_tool_names(names: set[str]) -> None:
+    missing = REQUIRED_TOOLS - names
+    if missing:
+        raise AssertionError(f"Missing MCP tools: {sorted(missing)}")
+
+
 async def readonly_smoke() -> None:
     print("\n[1/2] MCP read-only smoke test")
 
@@ -197,24 +215,24 @@ async def readonly_smoke() -> None:
         async with ClientSession(read, write) as session:
             init = await session.initialize()
 
-            # §7A A1: the server explains itself without a skill file.
-            if not (getattr(init, "instructions", None) or "").strip():
-                raise AssertionError("initialize carried no instructions")
-            print("✅ Server instructions present on initialize")
-
-            # §7A A5: an error text is flagged isError (the Rust server; the
-            # Python reference returns its error strings unflagged).
-            if SERVER_CMD[-1] != str(SERVER):
-                refused = await session.call_tool("zurvan_read_page", {"path": "../outside.md"})
-                if not getattr(refused, "isError", getattr(refused, "is_error", False)):
-                    raise AssertionError("a refused read was not flagged isError")
-                print("✅ Error results flagged isError")
+            refused = await session.call_tool("zurvan_read_page", {"path": "../outside.md"})
+            if not getattr(refused, "isError", getattr(refused, "is_error", False)):
+                raise AssertionError("a refused read was not flagged isError")
+            print("✅ Error results flagged isError")
 
             tools_result = await session.list_tools()
             tool_names = {tool.name for tool in tools_result.tools}
-            missing_tools = REQUIRED_TOOLS - tool_names
-            if missing_tools:
-                raise AssertionError(f"Missing MCP tools: {sorted(missing_tools)}")
+            check_tool_names(tool_names)
+            fixture = ROOT / "rust/zurvan-mcp/fixtures/tools_list.json"
+            expected = {t["name"]: t for t in json.loads(fixture.read_text())["tools"]}
+            for item in tools_result.tools:
+                actual = item.model_dump(mode="json", by_alias=True, exclude_none=True)
+                for field in ("inputSchema", "outputSchema", "annotations"):
+                    if actual.get(field) != expected[item.name].get(field):
+                        raise AssertionError(f"{item.name} changed {field}")
+            templates = await session.list_resource_templates()
+            if not any(str(t.uri_template) == "zurvan://file/{+path}" for t in templates.resource_templates):
+                raise AssertionError("Missing file resource template")
             print(f"✅ Tools exposed: {len(tool_names)}")
 
             resources_result = await session.list_resources()
@@ -290,7 +308,13 @@ async def write_mode_smoke() -> None:
     # A throwaway store. This session only calls write tools, so it needs no
     # corpus — just the directories those tools write into. The real wiki is
     # not merely left alone, it is not a reachable target.
-    tmp_root = tempfile.mkdtemp(prefix="zurvan-smoke-")
+    with tempfile.TemporaryDirectory(prefix="zurvan-smoke-") as tmp_root:
+        await _check_write_store(tmp_root)
+
+
+async def _check_write_store(tmp_root: str) -> None:
+    pattern = "wiki/note-mcp-e2e-write-mode-smoke*.md"
+    before = set(ROOT.glob(pattern))
     for sub in ("wiki", "wiki/decisions", "wiki/claims", "data"):
         Path(tmp_root, sub).mkdir(parents=True, exist_ok=True)
     print(f"   write target: {tmp_root} (throwaway, NOT the live wiki)")
@@ -330,12 +354,11 @@ async def write_mode_smoke() -> None:
     written = list(Path(tmp_root, "wiki").glob("note-*.md"))
     if not written:
         raise AssertionError(f"write-mode session wrote nothing into {tmp_root}")
-    leaked = list(ROOT.glob("wiki/note-mcp-e2e-write-mode-smoke*.md"))
+    leaked = list(set(ROOT.glob(pattern)) - before)
     if leaked:
         raise AssertionError(
             f"smoke leaked {len(leaked)} note(s) into the LIVE wiki: {leaked[:3]}"
         )
-    shutil.rmtree(tmp_root, ignore_errors=True)
     print("✅ Live wiki untouched by the write-mode smoke")
 
 

@@ -2,7 +2,20 @@ import sys
 from unittest.mock import patch, MagicMock
 from scripts.doctor_mcp import run_checks
 
-def test_doctor_mcp_healthy(capsys, monkeypatch):
+def test_doctor_mcp_healthy(capsys, monkeypatch, tmp_path):
+    import sqlite3
+    from scripts import config
+
+    monkeypatch.setattr(config, "PROJECT_ROOT", tmp_path)
+    monkeypatch.delenv("ZURVAN_SEARCH_DB", raising=False)
+    (tmp_path / "data").mkdir()
+    for name, table in (("search", "chunks"), ("graph", "nodes")):
+        db = sqlite3.connect(tmp_path / "data" / f"{name}.sqlite")
+        try:
+            db.execute(f"CREATE TABLE {table} (id INTEGER)")
+        finally:
+            db.close()
+
     monkeypatch.setenv("ZURVAN_MCP_READONLY", "1")
     monkeypatch.setenv("ZURVAN_MCP_TRANSPORT", "stdio")
     monkeypatch.setenv("ZURVAN_MCP_ALLOW_RAW_READ", "0")

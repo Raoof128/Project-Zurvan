@@ -24,6 +24,7 @@ _none recorded_
 
 | Date | Item | Evidence | Note |
 |---|---|---|---|
+| 2026-12-20 | MCP page limits, explicit errors and selected index | `tests/test_mcp_contract.py` | Python and Rust stdio tests cover Unicode reconstruction, file replacement, missing indexes and error flags on both protocol versions. |
 | 2026-12-20 | First hybrid query after cache replacement | `tests/test_package_d_e2e.py` | First-call p95 fell from 1367 to 418 ms across 20 generated pairs. Sixteen simultaneous readers still exceeded one second. The staged candidate keeps the default server unchanged. |
 | 2026-12-20 | Automatic refresh after log edits | `tests/test_auto_refresh.py` | One snapshot feeds independent graph and search publishers. Twelve tests and a disposable macOS service exercise catch-up, retries and document-only changes. The first call after publication missed the scale target. |
 | 2026-12-20 | Package D exact hybrid search at synthetic scale | `docs/superpowers/plans/2026-12-15-refresh-and-first-search.md` | Identical results for 300 warm and 24 fresh-process pairs on prepared mock vectors. Warm local stdio p95 fell from 138.57 to 83.37 ms. Final single-edit search visibility took 29.31 s. Live transport, mapped peak memory under load and cold storage remain open. |

@@ -133,8 +133,8 @@ The list below describes the original 22 stages. `scripts/check.sh` now runs gat
 7. **Provenance Evaluation**: Runs `zurvan eval provenance` against `eval/provenance_gold.jsonl` to gate trace hash integrity, raw-leak absence, source recall, provenance completeness, and graph-context presence.
 7. **Graph Context Expansion**: Tests `zurvan context --topic "graph" --graph` logic.
 8. **MCP Doctor**: Validates system health before MCP connections.
-9. **MCP Server Tests**: Runs the full MCP test suite (security, tools, resources, smoke).
-10. **MCP E2E Smoke Test**: Boots the MCP server over stdio and validates all tools/resources end-to-end.
+9. **MCP server tests** cover security, tools, resources, startup, diagnostics and configuration generation.
+10. **MCP smoke test** starts the Python server over stdio, checks all 20 tool definitions and exercises selected reads, refusals and isolated writes. Use the [server tests](#testing-the-mcp-server) to check Rust too.
 11. **Agent Workflow Smoke Test**: Exercises `session start/close` and `agent preflight/postedit`.
 12. **Version Check**: Verifies `zurvan version` output.
 13. **Doctor Check**: Verifies `zurvan doctor` output.
@@ -154,8 +154,14 @@ The list below describes the original 22 stages. `scripts/check.sh` now runs gat
 - When writing tests that modify memory, use isolated temporary directories or the provided mock fixtures to prevent contaminating the actual `wiki/` directory.
 
 ## Testing the MCP Server
-To manually run just the MCP security and smoke tests:
+Run these checks in a disposable checkout with a seeded test store and its
+matching evaluation fixtures. The smoke test starts a separate temporary store
+for writes and checks all 20 tool definitions and the file resource template.
+Build the release binary first to exercise both protocol implementations.
+
 ```bash
-python -m pytest tests/test_mcp_security.py tests/test_mcp_tools.py tests/test_mcp_resources.py tests/test_mcp_server_smoke.py
+cargo build --release --locked --manifest-path rust/zurvan-mcp/Cargo.toml
+python -m pytest -q tests/test_mcp*.py tests/test_doctor_mcp.py tests/test_install_mcp_config.py
 python scripts/e2e_mcp_smoke.py
+python scripts/e2e_mcp_smoke.py --server rust/zurvan-mcp/target/release/zurvan-mcp
 ```

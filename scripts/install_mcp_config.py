@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import json
+import shlex
 import sys
 from pathlib import Path
 
@@ -74,21 +75,24 @@ def get_codex_config(cwd: str, readonly: bool, engine: str = "python"):
 
 def render_codex_toml(config: dict) -> str:
     name = config["name"]
-    args_toml = ", ".join(f'"{a}"' for a in config["args"])
-    env_toml = ", ".join(f'{k} = "{v}"' for k, v in config["env"].items())
+    def quote(value: str) -> str:
+        return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+    args_toml = ", ".join(quote(a) for a in config["args"])
+    env_toml = ", ".join(f"{k} = {quote(v)}" for k, v in config["env"].items())
     return (
         f"[mcp_servers.{name}]\n"
-        f'command = "{config["command"]}"\n'
+        f'command = {quote(config["command"])}\n'
         f"args = [{args_toml}]\n"
         f"env = {{ {env_toml} }}\n"
     )
 
 def render_codex_cli(config: dict) -> str:
-    env_flags = " ".join(f"--env {k}={v}" for k, v in config["env"].items())
-    return (
-        f"codex mcp add {config['name']} {env_flags} "
-        f"-- {config['command']} {' '.join(config['args'])}"
-    )
+    argv = ["codex", "mcp", "add", config["name"]]
+    for key, value in config["env"].items():
+        argv.extend(["--env", f"{key}={value}"])
+    return shlex.join([*argv, "--", config["command"], *config["args"]])
+
 
 def main():
     parser = argparse.ArgumentParser(description="Generate MCP client configurations for Zurvan")
@@ -98,7 +102,6 @@ def main():
     group.add_argument("--readonly", action="store_true", help="Generate safe read-only config")
     group.add_argument("--write-mode", action="store_true", help="Enable write mode (WARNING: can modify your wiki!)")
     
-    parser.add_argument("--force", action="store_true", help="Force overwrite of existing config files (mocked)")
     parser.add_argument("--engine", choices=["python", "rust"], default="python",
                         help="python = scripts/mcp_server.py (reference); rust = rust/zurvan-mcp (drop-in, faster)")
 

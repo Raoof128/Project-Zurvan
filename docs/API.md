@@ -159,7 +159,7 @@ python scripts/cli.py agent preflight --topic "retrieval tracing" --hybrid --gra
 
 ## 2. MCP Server (`scripts/mcp_server.py`)
 
-Zurvan provides a native MCP server implementation to directly plug into agents like Claude Code or Cursor.
+The Python reference server and the [Rust server](mcp/rust-server.md) expose the same tools over stdio. Clients launch one server process per connection.
 
 ### Transport & Security
 - **Transport**: Supports `stdio` only.
@@ -167,9 +167,23 @@ Zurvan provides a native MCP server implementation to directly plug into agents 
 
 ### Exposed MCP Tools
 
-The reference server advertises 20 tools. Write tools can appear in listings while writes remain disabled.
+Both servers advertise 20 tools. Write tools can appear in listings while writes remain disabled.
 - **Read**: `zurvan_status`, `zurvan_orient`, `zurvan_claim_show`, `zurvan_claim_history`, `zurvan_search`, `zurvan_context`, `zurvan_read_page`, `zurvan_graph_stats`, `zurvan_graph_neighbours`, `zurvan_graph_expand`, `zurvan_eval_search`, `zurvan_validate_gold`.
 - **Write** (if enabled): `zurvan_remember`, `zurvan_decision_add`, `zurvan_decision_set_project`, `zurvan_decision_supersede`, `zurvan_claim_add`, `zurvan_claim_supersede`, `zurvan_claim_retract`, `zurvan_question_add`.
+
+### Reading tool results
+
+Check `isError` before interpreting the text. A valid page may begin with “Error”. Successful text tools also provide `structuredContent.result`. For `zurvan_graph_stats`, read `structuredContent.nodes` and `structuredContent.edges`.
+
+For example, pass these arguments to `zurvan_read_page`.
+
+```json
+{"path": "wiki/index.md", "offset": 0, "limit": 2000}
+```
+
+The limit applies to page content from the first call and ranges from 1 to 24,000 Unicode characters. A complete first page has no header. For a partial page, follow the next `offset` in the header until no continuation remains. The server normalizes line endings before counting. Start over if the file changes. Graph tools use `cursor` instead.
+
+The Rust server appends `Ledger revision: N` when a write creates a revision. A timeout can occur after a write has reached the ledger. Read back the destination and check the ledger before deciding whether to retry.
 
 ### Exposed MCP Resources
 - `zurvan://wiki/index`

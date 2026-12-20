@@ -3,9 +3,11 @@ import io
 import sys
 import contextlib
 import functools
+import threading
+from contextvars import ContextVar
 from typing import List, Optional
 
-from scripts.mcp_security import enforce_read_only, is_readable_path
+from scripts.mcp_security import ToolFailure, enforce_read_only, is_readable_path
 from scripts.context_export import search_memory, export_context
 from scripts.graph_query import get_stats, get_neighbours
 from scripts.graph_context import expand_graph_context
@@ -75,6 +77,40 @@ MAX_PAGE = 200
 RESULT_CHAR_BUDGET = 24000  # ~6k tokens
 
 
+_output = ContextVar("mcp_output", default=None)
+_stream_lock = threading.Lock()
+_active_routes = 0
+
+
+class _OutputRouter:
+    """Only tool-local print calls are redirected. The SDK keeps its stream."""
+
+    def __init__(self, original):
+        self.original = original
+
+    def __getattr__(self, name):
+        target = _output.get()
+        return getattr(self.original if target is None else target, name)
+
+
+@contextlib.contextmanager
+def _route_output(stream):
+    global _active_routes
+    with _stream_lock:
+        if not _active_routes:
+            sys.stdout = _OutputRouter(sys.stdout)
+        _active_routes += 1
+    token = _output.set(stream)
+    try:
+        yield
+    finally:
+        _output.reset(token)
+        with _stream_lock:
+            _active_routes -= 1
+            if not _active_routes:
+                sys.stdout = sys.stdout.original
+
+
 def _protocol_safe(func):
     """Keep a tool's stdout off the wire.
 
@@ -92,7 +128,7 @@ def _protocol_safe(func):
     """
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
-        with contextlib.redirect_stdout(sys.stderr):
+        with _route_output(sys.stderr):
             return func(*args, **kwargs)
     return wrapper
 
@@ -176,7 +212,7 @@ def tool_zurvan_search(query: str, hybrid: bool = True, limit: int = 10) -> str:
         body = _format_search_results(results) if results else "No matches found."
         return _budget(f"{notice}\n{body}" if notice else body)
     except Exception as e:
-        return f"Error searching Zurvan for '{query}': {e}"
+        return ToolFailure(f"Error searching Zurvan for '{query}': {e}")
 
 
 ORIENT_PAGES = 3
@@ -210,9 +246,10 @@ def tool_zurvan_orient(topic: str, limit: int = 10) -> str:
     """
     try:
         from scripts.agent_workflow import _index_staleness
+        from scripts.config import get_search_db_path
         from scripts.mcp_resources import read_file_slice
 
-        parts = [f"Search index: {_index_staleness()}"]
+        parts = [f"Search index: {_index_staleness(db_path=get_search_db_path())}"]
         results, notice = _search_or_degrade(topic, True, limit)
         if notice:
             parts[0] += f"\n{notice}"
@@ -228,7 +265,7 @@ def tool_zurvan_orient(topic: str, limit: int = 10) -> str:
             parts += [read_file_slice(p, 0, ORIENT_PAGE_CHARS) for p in paths]
         return _budget("\n\n".join(parts))
     except Exception as e:
-        return f"Error orienting on '{topic}': {e}"
+        return ToolFailure(f"Error orienting on '{topic}': {e}")
 
 @_protocol_safe
 def tool_zurvan_context(topic: str, hybrid: bool = True, graph: bool = True, limit: int = 10) -> str:
@@ -236,7 +273,7 @@ def tool_zurvan_context(topic: str, hybrid: bool = True, graph: bool = True, lim
     try:
         return _budget(export_context(topic, limit, hybrid, graph, 1, degrade=True))
     except Exception as e:
-        return f"Error building context for '{topic}': {e}"
+        return ToolFailure(f"Error building context for '{topic}': {e}")
 
 # A page larger than this is delivered in slices rather than refused.
 PAGE_SLICE_CHARS = 24000
@@ -244,21 +281,8 @@ PAGE_SLICE_CHARS = 24000
 
 @_protocol_safe
 def tool_zurvan_read_page(path: str, offset: int = 0, limit: int = PAGE_SLICE_CHARS) -> str:
-    """Read one safe, repo-relative file, in slices for large ones.
-
-    Goes through the resource_file safety gate (no absolute paths, no
-    traversal, raw/ blocked by default). Exposed as a tool because many MCP
-    clients never fetch resources, which forces search/context to dump full
-    text up front; with this, search stays compact and the agent pulls only the
-    pages it needs.
-
-    Large files used to return "Error: File too large (> 256 KB)" and nothing
-    else — wiki/index.md grew past the cap and became the one page an agent
-    could not open at all. A size limit should bound what arrives per call, not
-    make the content unreachable, so oversized files are now sliced with a
-    byte offset the agent can advance.
-    """
-    from scripts.mcp_resources import resource_file, read_file_slice
+    """Read a bounded character slice, returning small pages unchanged."""
+    from scripts.mcp_resources import read_file_slice
 
     try:
         offset = max(0, int(offset))
@@ -269,11 +293,7 @@ def tool_zurvan_read_page(path: str, offset: int = 0, limit: int = PAGE_SLICE_CH
     except (TypeError, ValueError):
         limit = PAGE_SLICE_CHARS
 
-    if offset == 0:
-        content = resource_file(path)
-        if not content.startswith("Error: File too large"):
-            return _budget(content, PAGE_SLICE_CHARS) if len(content) > PAGE_SLICE_CHARS else content
-    return read_file_slice(path, offset, limit)
+    return read_file_slice(path, offset, limit, whole_if_fits=True)
 
 
 @_protocol_safe
@@ -283,7 +303,7 @@ def tool_zurvan_graph_stats() -> str:
         stats = get_stats()
         return f"Graph stats: {stats['nodes']} nodes, {stats['edges']} edges"
     except Exception as e:
-        return f"Error: {str(e)}"
+        return ToolFailure(f"Error: {str(e)}")
 
 @_protocol_safe
 def tool_zurvan_graph_stats_struct() -> dict:
@@ -309,7 +329,7 @@ def tool_zurvan_graph_neighbours(path_or_node_id: str, depth: int = 1,
         lines = [f"{n['from_title']} --[{n['edge_type']}]--> {n['to_title']}" for n in page]
         return _budget(header + "\n" + "\n".join(lines))
     except Exception as e:
-        return f"Error reading graph neighbours for '{path_or_node_id}': {e}"
+        return ToolFailure(f"Error reading graph neighbours for '{path_or_node_id}': {e}")
 
 @_protocol_safe
 def tool_zurvan_graph_expand(path_or_node_id: str, depth: int = 2,
@@ -329,7 +349,7 @@ def tool_zurvan_graph_expand(path_or_node_id: str, depth: int = 2,
         lines = [f"[{i['depth']}] {i['title']} ({i['node_type']}) - {i['relation']}" for i in page]
         return _budget(header + "\n" + "\n".join(lines))
     except Exception as e:
-        return f"Error expanding graph around '{path_or_node_id}': {e}"
+        return ToolFailure(f"Error expanding graph around '{path_or_node_id}': {e}")
 
 @_protocol_safe
 def tool_zurvan_eval_search(hybrid: bool = True, min_top3: float = 0.6,
@@ -343,12 +363,12 @@ def tool_zurvan_eval_search(hybrid: bool = True, min_top3: float = 0.6,
     from scripts.eval_search import run_search_evaluation
     buf = io.StringIO()
     try:
-        with contextlib.redirect_stdout(buf):
+        with _route_output(buf):
             run_search_evaluation(hybrid=hybrid, min_top3=min_top3, max_queries=max_queries)
     except SystemExit:
         pass  # threshold/validation failure — message already captured in buf
     except Exception as e:
-        return f"Error: {str(e)}"
+        return ToolFailure(f"Error: {str(e)}")
     return buf.getvalue().strip() or "No output."
 
 @_protocol_safe
@@ -357,12 +377,12 @@ def tool_zurvan_validate_gold() -> str:
     from scripts.eval_search import validate_gold_dataset, DEFAULT_GOLD
     buf = io.StringIO()
     try:
-        with contextlib.redirect_stdout(buf):
+        with _route_output(buf):
             validate_gold_dataset(DEFAULT_GOLD)
     except SystemExit:
         pass
     except Exception as e:
-        return f"Error: {str(e)}"
+        return ToolFailure(f"Error: {str(e)}")
     return buf.getvalue().strip() or "No output."
 
 @_protocol_safe
@@ -377,7 +397,7 @@ def tool_zurvan_remember(type: str, title: str, body: str, tags: List[str]) -> s
         tags = [type] + tags
     if add_note(title, body, tags):
         return f"Note added successfully ({type}): {title}"
-    return "Failed to add note."
+    return ToolFailure("Failed to add note.")
 
 @_protocol_safe
 @enforce_read_only
@@ -394,9 +414,9 @@ def tool_zurvan_decision_add(title: str, reason: str, status: str, tags: List[st
     try:
         path = write_decision(title, reason, status, tags, project=project)
     except InvalidProjectError as exc:
-        return f"Error: {exc}"
+        return ToolFailure(f"Error: {exc}")
     if path is None:
-        return "Failed to add decision."
+        return ToolFailure("Failed to add decision.")
     subject = resolve_project(project)
     message = f"Decision added successfully (project: {subject}): {title}"
     if subject == "unknown":
@@ -419,7 +439,7 @@ def tool_zurvan_decision_set_project(pages: List[str], project: str) -> str:
     try:
         changed = set_decision_project(pages, project)
     except (InvalidProjectError, ValueError) as exc:
-        return f"Error: {exc} Nothing was written."
+        return ToolFailure(f"Error: {exc} Nothing was written.")
     return "\n".join([f"Set project to {project} on {len(changed)} page(s):"]
                      + [f"- {p}: was {old}" for p, old in changed])
 
@@ -432,7 +452,7 @@ def tool_zurvan_decision_supersede(old: str, new: str, reason: str) -> str:
     try:
         old_p, new_p = supersede_decision(old, new, reason)
     except DecisionRefused as exc:
-        return f"Error: {exc.code}: {exc.detail}"
+        return ToolFailure(f"Error: {exc.code}: {exc.detail}")
     from pathlib import Path as _P
     return f"Superseded {_P(old_p).stem} by {_P(new_p).stem}."
 
@@ -449,19 +469,16 @@ def tool_zurvan_claim_add(text: str, source: str, evidence: str, confidence: str
     # `.git/config` or a `sources/` document into a readable claim page.
     allow_raw = os.environ.get("ZURVAN_MCP_ALLOW_RAW_READ", "0") == "1"
     if not is_readable_path(source, allow_raw=allow_raw):
-        return CLAIM_SOURCE_ERROR
+        return ToolFailure(CLAIM_SOURCE_ERROR)
     
     ok, refusal = add_claim_detailed(text, source, evidence, confidence, tags)
     if ok:
         return f"Claim added successfully: {text}"
-    # "Error" prefix: the A5 error flag (and the Rust server's isError) keys on
-    # it, so a refused claim is reported as a refusal, not a success. The
-    # refusal code is named: a store awaiting migration or reconcile is not a
-    # bad quote (final-review minor, fixed 2026-11-15).
+    # Keep the specific refusal reason in the typed failure.
     msg = f"Error: failed to add claim: {refusal}"
     if refusal and refusal.startswith("EVIDENCE_REJECTED"):
         msg += ". Ensure evidence is non-empty and exists verbatim in the source file."
-    return msg
+    return ToolFailure(msg)
 
 def _mcp_actor() -> str:
     from scripts import knowledge_revision as kr
@@ -470,7 +487,7 @@ def _mcp_actor() -> str:
 
 
 def _claim_refusal(exc) -> str:
-    return f"Error: {exc.code}: {exc.detail}".rstrip(": ")
+    return ToolFailure(f"Error: {exc.code}: {exc.detail}".rstrip(": "))
 
 
 @_protocol_safe
@@ -482,7 +499,7 @@ def tool_zurvan_claim_supersede(old_claim_id: str, text: str, source: str, evide
     """Replace a claim with a newer one (Z2). The old claim stays in history."""
     allow_raw = os.environ.get("ZURVAN_MCP_ALLOW_RAW_READ", "0") == "1"
     if not is_readable_path(source, allow_raw=allow_raw):
-        return CLAIM_SOURCE_ERROR
+        return ToolFailure(CLAIM_SOURCE_ERROR)
     from scripts import claim_ledger
     from scripts.claim_store import ClaimRefused
     try:
@@ -492,7 +509,7 @@ def tool_zurvan_claim_supersede(old_claim_id: str, text: str, source: str, evide
     except ClaimRefused as exc:
         return _claim_refusal(exc)
     except ValueError as exc:
-        return f"Error: INVALID: {exc}"
+        return ToolFailure(f"Error: INVALID: {exc}")
     return f"Claim superseded: {old_claim_id} -> {new}"
 
 
@@ -510,7 +527,7 @@ def tool_zurvan_claim_retract(claim_id: str, reason: str, basis: List[str],
     except ClaimRefused as exc:
         return _claim_refusal(exc)
     except ValueError as exc:
-        return f"Error: INVALID: {exc}"
+        return ToolFailure(f"Error: INVALID: {exc}")
     return f"Claim retracted: {claim_id} (rev {rev})"
 
 
@@ -531,7 +548,7 @@ def tool_zurvan_claim_show(claim_id: str, as_of_revision: int | None = None,
         state = claim_ledger.valid_at(state, valid_at)
     s = state.get(claim_id)
     if s is None:
-        return f"Error: UNKNOWN_CLAIM: {claim_id}"
+        return ToolFailure(f"Error: UNKNOWN_CLAIM: {claim_id}")
     doc = asdict(s)
     # Security review 2026-11-14: the capsule and the selector's prefix/suffix
     # carry text AROUND the quote, and the fingerprint confirms a guessed file.
@@ -560,7 +577,7 @@ def tool_zurvan_claim_history(claim_id: str) -> str:
     from scripts import claim_ledger
     hist = claim_ledger.history(claim_id)
     if not hist:
-        return f"Error: UNKNOWN_CLAIM: {claim_id}"
+        return ToolFailure(f"Error: UNKNOWN_CLAIM: {claim_id}")
     return _json.dumps(hist, sort_keys=True, default=str)
 
 
@@ -571,7 +588,7 @@ def tool_zurvan_question_add(question: str, reason: str, tags: List[str]) -> str
     """Manages open questions."""
     if add_question(question, reason, tags):
         return f"Question added successfully: {question}"
-    return "Failed to add question."
+    return ToolFailure("Failed to add question.")
 
 
 @_protocol_safe
@@ -590,7 +607,7 @@ def tool_zurvan_status() -> str:
     lines = []
     try:
         from scripts.agent_workflow import _index_staleness
-        lines.append(f"Search index: {_index_staleness()}")
+        lines.append(f"Search index: {_index_staleness(db_path=get_search_db_path())}")
     except Exception as e:
         lines.append(f"Search index: staleness unknown ({e})")
 

@@ -184,7 +184,8 @@ them **after** any measurement, never in the middle of one.
 
 ## Layout
 
-- `scripts/` — all code (CLI in `cli.py`, MCP server in `mcp_server.py`,
+- `rust/zurvan-mcp/` — native server, shared startup instructions and protocol tests. Rebuild Rust after changing `instructions.md`.
+- `scripts/` — Python code (CLI in `cli.py`, MCP server in `mcp_server.py`,
   Boundary in `scripts/boundary/`, the knowledge ledger in
   `knowledge_{scope,manifest,revision,reconcile}.py`, immutable-bytes capture
   in `immutable_bytes.py` + `measurement_snapshot.py`)

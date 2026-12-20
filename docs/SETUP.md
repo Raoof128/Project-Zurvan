@@ -56,4 +56,4 @@ for dest in "$HOME/.agents/skills/zurvan" "$HOME/.claude/skills/zurvan"; do
 done
 ```
 
-Try `$zurvan` in Codex or `/zurvan` in Claude Code in a fresh session. Ask for a read-only status check. The skill supplies instructions. Connect [Codex](mcp/codex.md) or [Claude Code](mcp/claude-code.md) separately for MCP tools.
+After installing or updating, open a fresh session outside the checkout to test personal discovery. Try `$zurvan` in Codex or `/zurvan` in Claude Code and ask for a read-only status check. Connect [Codex](mcp/codex.md) or [Claude Code](mcp/claude-code.md) separately for MCP tools. If the skill is present but tools are missing, check the client's server configuration.

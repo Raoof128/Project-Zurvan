@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
-"""One write or eval tool call from the Rust MCP server, in its own process.
+"""Run a single write or evaluation, or serve a read-only claim stream.
 
-    stdin : {"tool": "<name>", "args": {...}}           (one JSON object)
-    stdout: {"ok": true, "text": "...", "revision": N}  (exactly one JSON line)
+The default accepts one JSON object on stdin. With `--claim-reader`,
+each request is one line and only claim_show and claim_history are accepted.
+Both modes emit one JSON line per request. `ok` indicates a complete reply
+and `is_error` carries the outcome of the tool independently of its text.
 
-The Rust server (rust/zurvan-mcp) serves reads natively and runs these here so
-the knowledge ledger's operation boundary stays exactly where it is (design
-2026-10-19 §6): each call goes to the SAME `scripts.mcp_tools.tool_zurvan_*`
-function the Python server calls, whose `@mcp_operation` opens the operation
-with writer="mcp". This script opens NO operation of its own — an outer one
-would be joined by the inner one and silently change the ledger's attribution.
+Writes enter the same `writer=mcp` ledger operation as the Python server.
+Opening another operation here would change attribution.
 
 Everything the tools print (memory.py prints "Created <path>") goes to stderr,
 because stdout is the reply channel. Eval tools evaluate the PYTHON reference
@@ -46,7 +44,7 @@ EVALS = {
 EVAL_PREFIX = "Evaluates the Python reference retriever, not this server.\n"
 
 
-def main() -> int:
+def respond(line: str, *, reads_only: bool) -> int:
     real_stdout = sys.stdout
 
     def reply(**fields) -> int:
@@ -55,12 +53,16 @@ def main() -> int:
         return 0
 
     try:
-        request = json.loads(sys.stdin.read() or "{}")
+        request = json.loads(line or "{}")
     except json.JSONDecodeError as exc:
         return reply(ok=False, error=f"bad request: {exc}")
-    tool, args = request.get("tool"), request.get("args") or {}
+    if not isinstance(request, dict):
+        return reply(ok=False, error="expected a request object")
+    tool, args = request.get("tool"), request.get("args", {})
+    if not isinstance(tool, str) or not isinstance(args, dict):
+        return reply(ok=False, error="expected a tool name and argument object")
     name = WRITES.get(tool) or EVALS.get(tool) or CLAIM_READS.get(tool)
-    if name is None:
+    if name is None or (reads_only and tool not in CLAIM_READS):
         return reply(ok=False, error=f"unknown bridge tool {tool!r}")
 
     with contextlib.redirect_stdout(sys.stderr):
@@ -73,9 +75,19 @@ def main() -> int:
         # The revision THIS call minted (None when it wrote nothing), not
         # `kr.current()`, which can already include another session's write.
         revision = getattr(tools, "LAST_MINTED_REVISION", None) if tool in WRITES else None
+    failed = isinstance(text, tools.ToolFailure)
     if tool in EVALS:
         text = EVAL_PREFIX + text
-    return reply(ok=True, text=text, revision=revision)
+    return reply(ok=True, text=text, revision=revision, is_error=failed)
+
+
+def main() -> int:
+    if sys.argv[1:] == ["--claim-reader"]:
+        # Persistent process only accepts the two read-only operations.
+        for line in sys.stdin:
+            respond(line, reads_only=True)
+        return 0
+    return respond(sys.stdin.read(), reads_only=False)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,32 @@
 ## Change Log
 
+### 2026-12-20i (Australia/Sydney) — MCP documentation and client instructions
+
+Raouf:
+- **Scope** — Check the repository guides against the updated MCP servers and shared skill.
+- **Summary** — Explain page continuation, explicit tool errors, store selection, the claim reader and safe recovery after a write timeout. Correct the Codex quoting guidance and the shared startup text about edits to existing records.
+- **Files** — README, API, architecture, environment, setup, testing, MCP guides, shared server instructions and project logs.
+- **Verification** — Checked 133 documentation files. Both protocol versions produced 175 matching cases and two expected evaluation differences per version. The live guides passed the local link and CLI checks.
+- **Follow-ups** — Rebuild Rust when editing the embedded instructions and reconnect clients after upgrading.
+
+### 2026-12-20h (Australia/Sydney) — Zurvan skill for Codex and Claude Code
+
+Raouf:
+- **Scope** — Bring the shared skill and both personal installations up to date with the MCP reader.
+- **Summary** — Document character offsets, explicit error flags, selected indexes, model startup, safe handling of timed-out writes and the scope of the Python evaluation tools.
+- **Files** — Shared Zurvan skill, agent instructions, change log and agent archive.
+- **Verification** — Both clients discovered the skill outside the checkout. The installed files matched the reviewed source. All 20 tool names and 11 referenced paths were checked. All 45 selected MCP tests passed.
+- **Follow-ups** — Use a fresh session if a client still has the previous instructions in context.
+
+### 2026-12-20g (Australia/Sydney) — MCP reader and bridge reliability
+
+Raouf:
+- **Scope** — Resolve the MCP audit findings across the Python and Rust servers.
+- **Summary** — Honour the first page limit and reuse seek positions only within a file generation. Report failures explicitly, use the selected search index for freshness and keep model status responsive. Reuse a read-only worker for claim lookups, bound bridge I/O and keep each mutation in a separate process. Check generated commands, schema coverage, error flags and write revisions.
+- **Files** — MCP handlers and diagnostics, Rust server and protocol tests, Python contract tests, operator guides and status index.
+- **Verification** — All 157 Rust release tests passed with ignored tests enabled. Clippy passed with warnings denied. Both protocols reconstructed Unicode pages and checked missing indexes over stdio. A disposable store confirmed cache invalidation after index replacement.
+- **Follow-ups** — Restart long-lived clients after installing a new binary. Keep the previous executable available for rollback.
+
 ### 2026-12-20f (Australia/Sydney) — Cross-project documentation checks
 
 Raouf:

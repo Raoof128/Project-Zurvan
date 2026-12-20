@@ -4,7 +4,7 @@
 
 use crate::config::{allow_raw, Config};
 use crate::security::{is_readable_path, open_target, unsafe_path_error, Refusal};
-use crate::text::{budget, read_universal, ReadError};
+use crate::text::{read_universal, ReadError};
 use std::path::Path;
 
 /// A page larger than this is delivered in slices rather than refused.
@@ -20,10 +20,7 @@ fn read_error(cfg: &Config, path: &str, e: ReadError) -> String {
     match e {
         ReadError::Binary => "Error: File appears to be binary.".to_string(),
         ReadError::NotFound => not_found(path),
-        ReadError::IsDir => format!(
-            "Error reading file: [Errno 21] Is a directory: '{}'",
-            cfg.root.join(path).display()
-        ),
+        ReadError::IsDir => format!("Error reading file: [Errno 21] Is a directory: '{}'", cfg.root.join(path).display()),
         ReadError::Io(msg) => format!("Error reading file: {msg}"),
     }
 }
@@ -59,49 +56,99 @@ pub fn resource_file(cfg: &Config, path: &str) -> String {
     }
 }
 
-/// `scripts/mcp_resources.read_file_slice`: offsets count code points after
-/// universal-newline translation, exactly as Python text mode reads.
-pub fn read_file_slice(cfg: &Config, path: &str, offset: usize, limit: usize) -> String {
-    let target = match checked(cfg, path) {
-        Ok(p) => p,
-        Err(e) => return e,
+// Reopen and recheck the file even on a hit. A seek hint only applies
+// to a particular inode, length and modification/change timestamps.
+type Version = (u64, u64, u64, i64, i64, i64, i64);
+type Cursor = (Version, usize, u64);
+static CURSORS: std::sync::Mutex<std::collections::VecDeque<Cursor>> = std::sync::Mutex::new(std::collections::VecDeque::new());
+
+fn next_char(reader: &mut impl std::io::BufRead) -> std::io::Result<Option<char>> {
+    let Some(&first) = reader.fill_buf()?.first() else { return Ok(None) };
+    let width = match first {
+        0..=127 => 1,
+        194..=223 => 2,
+        224..=239 => 3,
+        _ => 4,
     };
-    let content = match read_universal(&target) {
-        Ok(s) => s,
-        Err(e) => return read_error(cfg, path, e),
-    };
-    let mut chars = content.char_indices().skip(offset);
-    let Some((start, _)) = chars.next() else {
-        return format!("[end of {path} — offset {offset} is past the end]");
-    };
-    let rest = &content[start..];
-    let end = rest.char_indices().nth(limit).map(|(i, _)| i).unwrap_or(rest.len());
-    let chunk = &rest[..end];
-    let n = chunk.chars().count();
-    let mut header = format!("[{path} — characters {offset}-{}]", offset + n);
-    if end < rest.len() {
-        header.push_str(&format!(" More: call again with offset={}.", offset + n));
+    let mut bytes = [0; 4];
+    reader.read_exact(&mut bytes[..width])?;
+    let ch = std::str::from_utf8(&bytes[..width]).map_err(|_| std::io::ErrorKind::InvalidData)?.chars().next();
+    if ch == Some('\r') {
+        if reader.fill_buf()?.first() == Some(&b'\n') {
+            reader.consume(1);
+        }
+        return Ok(Some('\n'));
     }
-    format!("{header}\n{chunk}")
+    Ok(ch)
 }
 
-/// `tool_zurvan_read_page`. At offset 0 a file up to 256 KB is returned whole
-/// (budgeted to 24,000 characters, ignoring `limit`, as Python does); larger
-/// files and any non-zero offset are sliced.
-pub fn read_page(cfg: &Config, path: &str, offset: Option<i64>, limit: Option<i64>) -> String {
-    let offset = offset.unwrap_or(0).max(0) as usize;
-    let limit = limit.unwrap_or(PAGE_SLICE_CHARS as i64).clamp(1, PAGE_SLICE_CHARS as i64) as usize;
-    if offset == 0 {
-        let content = resource_file(cfg, path);
-        if !content.starts_with("Error: File too large") {
-            return if content.chars().count() > PAGE_SLICE_CHARS {
-                budget(&content, PAGE_SLICE_CHARS)
-            } else {
-                content
-            };
+fn slice(cfg: &Config, path: &str, offset: usize, limit: usize, whole: bool) -> Result<String, String> {
+    use std::io::{BufRead, BufReader, ErrorKind, Seek, SeekFrom};
+    use std::os::unix::fs::MetadataExt;
+    let target = checked(cfg, path)?;
+    let failure = |e: std::io::Error| {
+        read_error(
+            cfg,
+            path,
+            match e.kind() {
+                ErrorKind::InvalidData | ErrorKind::UnexpectedEof => ReadError::Binary,
+                ErrorKind::NotFound => ReadError::NotFound,
+                _ => ReadError::Io(e.to_string()),
+            },
+        )
+    };
+    let file = std::fs::File::open(target).map_err(failure)?;
+    let m = file.metadata().map_err(failure)?;
+    if m.is_dir() {
+        return Err(read_error(cfg, path, ReadError::IsDir));
+    }
+    let version = (m.dev(), m.ino(), m.len(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec());
+    let pos = CURSORS.lock().unwrap().iter().rev().find(|(v, o, _)| *v == version && *o == offset).map(|c| c.2);
+    let mut reader = BufReader::new(file);
+    if let Some(pos) = pos {
+        reader.seek(SeekFrom::Start(pos)).map_err(failure)?;
+    } else {
+        for _ in 0..offset {
+            if next_char(&mut reader).map_err(failure)?.is_none() {
+                break;
+            }
         }
     }
-    read_file_slice(cfg, path, offset, limit)
+    let mut chunk = String::new();
+    let mut end = offset;
+    for _ in 0..limit {
+        let Some(ch) = next_char(&mut reader).map_err(failure)? else { break };
+        chunk.push(ch);
+        end += 1;
+    }
+    let more = !reader.fill_buf().map_err(failure)?.is_empty();
+    if whole && offset == 0 && !more {
+        return Ok(chunk);
+    }
+    if chunk.is_empty() {
+        return Ok(format!("[end of {path} — offset {offset} is past the end]"));
+    }
+    let mut header = format!("[{path} — characters {offset}-{end}]");
+    if more {
+        let pos = reader.stream_position().map_err(failure)?;
+        let mut cursors = CURSORS.lock().unwrap();
+        if cursors.len() >= 128 {
+            cursors.pop_front();
+        }
+        cursors.push_back((version, end, pos));
+        header.push_str(&format!(" More: call again with offset={end}."));
+    }
+    Ok(format!("{header}\n{chunk}"))
+}
+
+pub fn read_file_slice(cfg: &Config, path: &str, offset: usize, limit: usize) -> String {
+    slice(cfg, path, offset, limit, false).unwrap_or_else(|error| error)
+}
+
+pub fn read_page(cfg: &Config, path: &str, offset: Option<i64>, limit: Option<i64>) -> Result<String, String> {
+    let offset = offset.unwrap_or(0).max(0) as usize;
+    let limit = limit.unwrap_or(PAGE_SLICE_CHARS as i64).clamp(1, PAGE_SLICE_CHARS as i64) as usize;
+    slice(cfg, path, offset, limit, true)
 }
 
 /// `get_static_resource` for the fixed wiki/eval resources. The file is held

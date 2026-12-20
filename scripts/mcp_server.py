@@ -1,10 +1,11 @@
+from functools import wraps
 from typing import Annotated, Literal, TypedDict
 
 from pydantic import Field
 
 from mcp.server.mcpserver import MCPServer, ResourceSecurity
 from mcp.server.caching import CacheHint
-from mcp.types import ToolAnnotations
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
 import scripts.mcp_tools as tools
 import scripts.mcp_resources as resources
@@ -44,6 +45,25 @@ mcp = MCPServer(
     },
 )
 
+def _tool(**options):
+    """Keep direct Python calls string-compatible and flag failures on the wire."""
+    def register(func):
+        @wraps(func)
+        def invoke(*args, **kwargs):
+            value = func(*args, **kwargs)
+            if isinstance(value, tools.ToolFailure):
+                return CallToolResult(
+                    content=[TextContent(type="text", text=str(value))],
+                    is_error=True,
+                )
+            return value
+
+        mcp.tool(**options)(invoke)
+        return func
+
+    return register
+
+
 # Annotations are how a client decides whether a call needs confirmation.
 # None of these tools declared any, so a client had to treat a pure search the
 # same as a write. They are hints, not enforcement — the real write gate is
@@ -63,7 +83,7 @@ ADDITIVE_WRITE = ToolAnnotations(
 # mean, and what comes back.
 # ---------------------------------------------------------------------------
 
-@mcp.tool(title="Search Zurvan memory", annotations=READ_ONLY)
+@_tool(title="Search Zurvan memory", annotations=READ_ONLY)
 def zurvan_search(
     query: Annotated[str, Field(description="Natural-language or keyword query.")],
     hybrid: Annotated[bool, Field(description="Blend FTS5 keyword scoring with local embeddings (best for conceptual queries). False = pure keyword scan.")] = True,
@@ -78,7 +98,7 @@ def zurvan_search(
     """
     return tools.tool_zurvan_search(query, hybrid, limit)
 
-@mcp.tool(title="Orient on a topic", annotations=READ_ONLY)
+@_tool(title="Orient on a topic", annotations=READ_ONLY)
 def zurvan_orient(
     topic: Annotated[str, Field(description="The subject to orient on.")],
     limit: Annotated[int, Field(description="Maximum number of search results.", ge=1, le=50)] = 10,
@@ -92,7 +112,7 @@ def zurvan_orient(
     """
     return tools.tool_zurvan_orient(topic, limit)
 
-@mcp.tool(title="Build a context bundle", annotations=READ_ONLY)
+@_tool(title="Build a context bundle", annotations=READ_ONLY)
 def zurvan_context(
     topic: Annotated[str, Field(description="The subject to assemble context for.")],
     hybrid: Annotated[bool, Field(description="Use hybrid (keyword + embedding) retrieval.")] = True,
@@ -108,7 +128,7 @@ def zurvan_context(
     """
     return tools.tool_zurvan_context(topic, hybrid, graph, limit)
 
-@mcp.tool(title="Read a knowledge-base page", annotations=READ_ONLY)
+@_tool(title="Read a knowledge-base page", annotations=READ_ONLY)
 def zurvan_read_page(
     path: Annotated[str, Field(description='Repo-relative file path (e.g. "wiki/decisions/foo.md" or "docs/API.md"). No absolute paths, no "../"; raw/ is blocked unless ZURVAN_MCP_ALLOW_RAW_READ=1.')],
     offset: Annotated[int, Field(description="Character offset to start reading from. Use the offset the previous call reported to continue a large file.", ge=0)] = 0,
@@ -129,7 +149,7 @@ class GraphStats(TypedDict):
     nodes: int
     edges: int
 
-@mcp.tool(title="Graph size", annotations=READ_ONLY)
+@_tool(title="Graph size", annotations=READ_ONLY)
 def zurvan_graph_stats() -> GraphStats:
     """Return the knowledge graph size as structured {nodes, edges} counts.
 
@@ -138,7 +158,7 @@ def zurvan_graph_stats() -> GraphStats:
     """
     return tools.tool_zurvan_graph_stats_struct()
 
-@mcp.tool(title="Graph neighbours", annotations=READ_ONLY)
+@_tool(title="Graph neighbours", annotations=READ_ONLY)
 def zurvan_graph_neighbours(
     path_or_node_id: Annotated[str, Field(description='A wiki path (e.g. "wiki/decisions/foo.md") or a node id.')],
     limit: Annotated[int, Field(description="Maximum neighbours to return in this page.", ge=1, le=200)] = 25,
@@ -156,7 +176,7 @@ def zurvan_graph_neighbours(
     """
     return tools.tool_zurvan_graph_neighbours(path_or_node_id, 1, limit, cursor)
 
-@mcp.tool(title="Expand graph neighbourhood", annotations=READ_ONLY)
+@_tool(title="Expand graph neighbourhood", annotations=READ_ONLY)
 def zurvan_graph_expand(
     path_or_node_id: Annotated[str, Field(description="A wiki path or node id to expand from.")],
     depth: Annotated[int, Field(description="Number of hops to traverse outward.", ge=1, le=5)] = 2,
@@ -174,7 +194,7 @@ def zurvan_graph_expand(
     """
     return tools.tool_zurvan_graph_expand(path_or_node_id, depth, limit, cursor)
 
-@mcp.tool(title="Zurvan status", annotations=READ_ONLY)
+@_tool(title="Zurvan status", annotations=READ_ONLY)
 def zurvan_status() -> str:
     """Report corpus size, search-index freshness, and graph size.
 
@@ -185,7 +205,7 @@ def zurvan_status() -> str:
     """
     return tools.tool_zurvan_status()
 
-@mcp.tool(title="Evaluate retrieval", annotations=READ_ONLY)
+@_tool(title="Evaluate retrieval", annotations=READ_ONLY)
 def zurvan_eval_search(
     hybrid: Annotated[bool, Field(description="Evaluate the hybrid retriever (vs. pure keyword).")] = True,
     min_top3: Annotated[float, Field(description="Minimum acceptable top-3 accuracy; the report flags a failure below this.", ge=0.0, le=1.0)] = 0.6,
@@ -198,7 +218,7 @@ def zurvan_eval_search(
     """
     return tools.tool_zurvan_eval_search(hybrid, min_top3, max_queries)
 
-@mcp.tool(title="Validate gold set", annotations=READ_ONLY)
+@_tool(title="Validate gold set", annotations=READ_ONLY)
 def zurvan_validate_gold() -> str:
     """Validate that every path referenced by the gold question set still exists.
 
@@ -214,7 +234,7 @@ def zurvan_validate_gold() -> str:
 # ZURVAN_MCP_READONLY=0. When blocked they return a clear, non-fatal message.
 # ---------------------------------------------------------------------------
 
-@mcp.tool(title="Record a note", annotations=ADDITIVE_WRITE)
+@_tool(title="Record a note", annotations=ADDITIVE_WRITE)
 def zurvan_remember(
     type: Annotated[Literal["note", "insight", "reference", "todo", "risk"], Field(description="Category label for the note; preserved as its first tag.")],
     title: Annotated[str, Field(description="Short, descriptive title.")],
@@ -230,7 +250,7 @@ def zurvan_remember(
     """
     return tools.tool_zurvan_remember(type, title, body, tags)
 
-@mcp.tool(title="Record a decision", annotations=ADDITIVE_WRITE)
+@_tool(title="Record a decision", annotations=ADDITIVE_WRITE)
 def zurvan_decision_add(
     title: Annotated[str, Field(description='The decision, stated as an outcome (e.g. "Use SQLite FTS5 for search").')],
     reason: Annotated[str, Field(description="The rationale and any considered alternatives.")],
@@ -250,7 +270,7 @@ def zurvan_decision_add(
     return tools.tool_zurvan_decision_add(title, reason, status, tags, project=project)
 
 
-@mcp.tool(title="Set a decision's project", annotations=ADDITIVE_WRITE)
+@_tool(title="Set a decision's project", annotations=ADDITIVE_WRITE)
 def zurvan_decision_set_project(
     pages: Annotated[list[str], Field(description="Paths of decision pages under wiki/decisions.")],
     project: Annotated[str, Field(description="The subject project slug to set, e.g. \"acme\".")],
@@ -263,7 +283,7 @@ def zurvan_decision_set_project(
     """
     return tools.tool_zurvan_decision_set_project(pages, project)
 
-@mcp.tool(title="Supersede a decision", annotations=ADDITIVE_WRITE)
+@_tool(title="Supersede a decision", annotations=ADDITIVE_WRITE)
 def zurvan_decision_supersede(
     old: Annotated[str, Field(description="The decision being replaced: a page path under wiki/decisions or its slug.")],
     new: Annotated[str, Field(description="The decision that replaces it: a page path or slug.")],
@@ -278,7 +298,7 @@ def zurvan_decision_supersede(
     """
     return tools.tool_zurvan_decision_supersede(old, new, reason)
 
-@mcp.tool(title="Record an evidenced claim", annotations=ADDITIVE_WRITE)
+@_tool(title="Record an evidenced claim", annotations=ADDITIVE_WRITE)
 def zurvan_claim_add(
     text: Annotated[str, Field(description="The claim being asserted.")],
     source: Annotated[str, Field(description='Repo-relative path to the supporting file (no absolute paths, no "../", no raw/ unless ZURVAN_MCP_ALLOW_RAW_READ=1).')],
@@ -294,7 +314,7 @@ def zurvan_claim_add(
     """
     return tools.tool_zurvan_claim_add(text, source, evidence, confidence, tags)
 
-@mcp.tool(title="Supersede a claim", annotations=ADDITIVE_WRITE)
+@_tool(title="Supersede a claim", annotations=ADDITIVE_WRITE)
 def zurvan_claim_supersede(
     old_claim_id: Annotated[str, Field(description="The claim being replaced (clm_...).")],
     text: Annotated[str, Field(description="The newer claim.")],
@@ -310,7 +330,7 @@ def zurvan_claim_supersede(
     return tools.tool_zurvan_claim_supersede(old_claim_id, text, source, evidence, reason,
                                              valid_from, expected_rev)
 
-@mcp.tool(title="Retract a claim", annotations=ADDITIVE_WRITE)
+@_tool(title="Retract a claim", annotations=ADDITIVE_WRITE)
 def zurvan_claim_retract(
     claim_id: Annotated[str, Field(description="The claim being withdrawn (clm_...).")],
     reason: Annotated[str, Field(description="Why it is withdrawn (required).")],
@@ -322,7 +342,7 @@ def zurvan_claim_retract(
     """
     return tools.tool_zurvan_claim_retract(claim_id, reason, basis, expected_rev)
 
-@mcp.tool(title="Show a claim (optionally as of a past revision or date)", annotations=READ_ONLY)
+@_tool(title="Show a claim (optionally as of a past revision or date)", annotations=READ_ONLY)
 def zurvan_claim_show(
     claim_id: Annotated[str, Field(description="The claim id (clm_...).")],
     as_of_revision: Annotated[int | None, Field(description="What Zurvan believed at this knowledge revision.")] = None,
@@ -332,14 +352,14 @@ def zurvan_claim_show(
     """A claim's state as JSON: now, or as Zurvan believed it at a revision/date."""
     return tools.tool_zurvan_claim_show(claim_id, as_of_revision, as_of_date, valid_at)
 
-@mcp.tool(title="Claim history", annotations=READ_ONLY)
+@_tool(title="Claim history", annotations=READ_ONLY)
 def zurvan_claim_history(
     claim_id: Annotated[str, Field(description="The claim id (clm_...).")],
 ) -> str:
     """Every revision of a claim as JSON: event, status, actor, method, reason."""
     return tools.tool_zurvan_claim_history(claim_id)
 
-@mcp.tool(title="Record an open question", annotations=ADDITIVE_WRITE)
+@_tool(title="Record an open question", annotations=ADDITIVE_WRITE)
 def zurvan_question_add(
     question: Annotated[str, Field(description="The open question.")],
     reason: Annotated[str, Field(description="Why it matters / what is blocked on it.")],

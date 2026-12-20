@@ -137,10 +137,10 @@ pub fn expand(conn: &Connection, seeds: &[String], depth: u32) -> rusqlite::Resu
 
 /// `tool_zurvan_graph_neighbours`. `conn` is Err with the store's error text
 /// when the graph cannot be opened.
-pub fn neighbours_tool(conn: Result<&Connection, String>, path_or_id: &str, limit: Option<i64>, cursor: Option<i64>) -> String {
+pub fn neighbours_tool(conn: Result<&Connection, String>, path_or_id: &str, limit: Option<i64>, cursor: Option<i64>) -> Result<String, String> {
     let result = conn.and_then(|c| neighbours(c, path_or_id).map_err(|e| e.to_string()));
-    match result {
-        Err(e) => format!("Error reading graph neighbours for '{path_or_id}': {e}"),
+    Ok(match result {
+        Err(e) => return Err(format!("Error reading graph neighbours for '{path_or_id}': {e}")),
         Ok(n) if n.is_empty() => format!(
             "No neighbours found for '{path_or_id}'. If the node should exist, check the path with zurvan_search, or rebuild the graph (`zurvan graph rebuild`)."
         ),
@@ -149,18 +149,18 @@ pub fn neighbours_tool(conn: Result<&Connection, String>, path_or_id: &str, limi
             let lines: Vec<String> = page.iter().map(neighbour_line).collect();
             budget(&format!("{header}\n{}", lines.join("\n")), RESULT_CHAR_BUDGET)
         }
-    }
+    })
 }
 
 /// `tool_zurvan_graph_expand`. A missing graph is "no neighbours" (Python's
 /// `expand_graph_context` checks `os.path.exists` and returns []).
-pub fn expand_tool(conn: Result<&Connection, String>, path_or_id: &str, depth: u32, limit: Option<i64>, cursor: Option<i64>) -> String {
+pub fn expand_tool(conn: Result<&Connection, String>, path_or_id: &str, depth: u32, limit: Option<i64>, cursor: Option<i64>) -> Result<String, String> {
     let not_found = || {
         format!("No graph neighbours found for '{path_or_id}'. Check the path with zurvan_search, or rebuild the graph (`zurvan graph rebuild`).")
     };
-    let Ok(conn) = conn else { return not_found() };
-    match expand(conn, &[path_or_id.to_string()], depth) {
-        Err(e) => format!("Error expanding graph around '{path_or_id}': {e}"),
+    let Ok(conn) = conn else { return Ok(not_found()) };
+    Ok(match expand(conn, &[path_or_id.to_string()], depth) {
+        Err(e) => return Err(format!("Error expanding graph around '{path_or_id}': {e}")),
         Ok(items) if items.is_empty() => not_found(),
         Ok(items) => {
             let (page, header) = paginate(&items, limit, cursor);
@@ -170,7 +170,7 @@ pub fn expand_tool(conn: Result<&Connection, String>, path_or_id: &str, depth: u
                 .collect();
             budget(&format!("{header}\n{}", lines.join("\n")), RESULT_CHAR_BUDGET)
         }
-    }
+    })
 }
 
 #[cfg(test)]
@@ -268,16 +268,16 @@ mod tests {
         let (_d, p) = fixture();
         let conn = open_ro(&p).unwrap();
         assert_eq!(
-            neighbours_tool(Ok(&conn), "zz", None, None),
+            neighbours_tool(Ok(&conn), "zz", None, None).unwrap(),
             "No neighbours found for 'zz'. If the node should exist, check the path with zurvan_search, or rebuild the graph (`zurvan graph rebuild`)."
         );
         assert_eq!(
-            expand_tool(Ok(&conn), "zz", 2, None, None),
+            expand_tool(Ok(&conn), "zz", 2, None, None).unwrap(),
             "No graph neighbours found for 'zz'. Check the path with zurvan_search, or rebuild the graph (`zurvan graph rebuild`)."
         );
-        let page = neighbours_tool(Ok(&conn), "wiki/claims/c1.md", Some(2), Some(0));
+        let page = neighbours_tool(Ok(&conn), "wiki/claims/c1.md", Some(2), Some(0)).unwrap();
         assert!(page.starts_with("Showing 1-2 of 8. More available: call again with cursor=2.\n"), "{page}");
-        let ex = expand_tool(Ok(&conn), "wiki/decisions/d1.md", 1, None, None);
+        let ex = expand_tool(Ok(&conn), "wiki/decisions/d1.md", 1, None, None).unwrap();
         assert_eq!(ex, "Showing 1-2 of 2.\n[1] Claim One (claim) - outgoing:links_to\n[1] Source One (source) - incoming:mentions");
     }
 }

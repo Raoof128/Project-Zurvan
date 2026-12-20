@@ -33,7 +33,7 @@ pub const LIST_TTL_MS: u64 = 300_000;
 pub enum ToolOutput {
     Text(String),
     Stats { nodes: i64, edges: i64 },
-    /// An argument-validation failure: structured content absent, as Python.
+    /// An explicit tool failure: structured content absent, as Python.
     ArgError(String),
 }
 
@@ -42,10 +42,13 @@ pub fn tool_count() -> usize {
     serde_json::from_str::<Value>(TOOLS_FIXTURE).ok().and_then(|v| v["tools"].as_array().map(|a| a.len())).unwrap_or(0)
 }
 
-/// A tool result is an error iff its text starts with `Error` or `Failed to`
-/// (plan decision). Python returned these with isError false.
-pub fn is_error_text(s: &str) -> bool {
-    s.starts_with("Error") || s.starts_with("Failed to")
+impl From<Result<String, String>> for ToolOutput {
+    fn from(result: Result<String, String>) -> Self {
+        match result {
+            Ok(text) => Self::Text(text),
+            Err(error) => Self::ArgError(error),
+        }
+    }
 }
 
 struct Surface {
@@ -83,6 +86,7 @@ pub struct ZurvanServer {
     surface: Arc<Surface>,
     meta: Arc<MetaCache>,
     search: Arc<SearchState>,
+    reader: Arc<bridge::ClaimReader>,
 }
 
 impl ZurvanServer {
@@ -90,7 +94,7 @@ impl ZurvanServer {
         let cfg = Arc::new(cfg);
         let meta = Arc::new(MetaCache::default());
         let search = Arc::new(SearchState::with(cfg.clone(), meta.clone()));
-        ZurvanServer { cfg, surface: Arc::new(surface()), meta, search }
+        ZurvanServer { cfg, surface: Arc::new(surface()), meta, search, reader: Default::default() }
     }
 
     /// Load everything a first call would otherwise wait for — store
@@ -115,9 +119,9 @@ impl ZurvanServer {
     /// `tool_zurvan_orient` (§7A A12): the freshness line (stamp under it),
     /// the search results, then the first 2,000 characters of the top three
     /// distinct result pages; sections separated by a blank line; budgeted.
-    fn orient_tool(&self, topic: &str, limit: usize, progress: &dyn Fn(u64, u64)) -> String {
+    fn orient_tool(&self, topic: &str, limit: usize, progress: &dyn Fn(u64, u64)) -> Result<String, String> {
         match self.search.search(topic, true, limit, progress) {
-            Err(e) => format!("Error orienting on '{topic}': {e}"),
+            Err(e) => Err(format!("Error orienting on '{topic}': {e}")),
             Ok(r) => {
                 let (hits, notice) = (r.hits, r.notice);
                 let mut head = format!("Search index: {}", status::staleness_text(&status::freshness(&self.cfg, &self.meta)));
@@ -146,16 +150,15 @@ impl ZurvanServer {
                     parts.push(status::top_pages_header(&self.cfg));
                     parts.extend(paths.iter().map(|p| pages::read_file_slice(&self.cfg, p, 0, 2000)));
                 }
-                crate::text::budget(&parts.join("\n\n"), crate::text::RESULT_CHAR_BUDGET)
+                Ok(crate::text::budget(&parts.join("\n\n"), crate::text::RESULT_CHAR_BUDGET))
             }
         }
     }
 
-    /// `tool_zurvan_search`, led by the §7.8 stamp. Errors stay unstamped so
-    /// the A5 error flag (text starts with "Error") still holds.
-    fn search_tool(&self, query: &str, hybrid: bool, limit: usize, progress: &dyn Fn(u64, u64)) -> String {
+    /// `tool_zurvan_search`, led by the generation stamp.
+    fn search_tool(&self, query: &str, hybrid: bool, limit: usize, progress: &dyn Fn(u64, u64)) -> Result<String, String> {
         match self.search.search(query, hybrid, limit, progress) {
-            Err(e) => format!("Error searching Zurvan for '{query}': {e}"),
+            Err(e) => Err(format!("Error searching Zurvan for '{query}': {e}")),
             Ok(r) => {
                 let mut parts = Vec::new();
                 let stamp = status::stamp_for(&self.cfg, &r.served, &self.meta, &[]);
@@ -164,7 +167,7 @@ impl ZurvanServer {
                 }
                 parts.extend(r.notice);
                 parts.push(search::format_results(&r.hits));
-                parts.join("\n")
+                Ok(parts.join("\n"))
             }
         }
     }
@@ -181,14 +184,19 @@ impl ZurvanServer {
         if let Some((tool, writes)) = bridge::bridge_tool(name) {
             let env = bridge::BridgeEnv::from_env(&self.cfg);
             let timeout = if writes { bridge::WRITE_TIMEOUT } else { bridge::EVAL_TIMEOUT };
-            return ToolOutput::Text(match bridge::call(&env, tool, args, timeout, progress) {
-                Ok((text, Some(rev))) if writes && !is_error_text(&text) => format!("{text}\nLedger revision: {rev}"),
-                Ok((text, _)) => text,
-                Err(e) => format!("Error: {e}"),
-            });
+            let result = if matches!(tool, "claim_history" | "claim_show") {
+                self.reader.call(&env, tool, args, std::time::Duration::from_secs(30), progress)
+            } else {
+                bridge::call(&env, tool, args, timeout, progress)
+            };
+            return match result {
+                Ok((text, Some(rev))) if writes => ToolOutput::Text(format!("{text}\nLedger revision: {rev}")),
+                Ok((text, _)) => ToolOutput::Text(text),
+                Err(error) => ToolOutput::ArgError(error),
+            };
         }
         match name {
-            "zurvan_read_page" => ToolOutput::Text(pages::read_page(&self.cfg, &s("path"), i("offset"), i("limit"))),
+            "zurvan_read_page" => ToolOutput::from(pages::read_page(&self.cfg, &s("path"), i("offset"), i("limit"))),
             "zurvan_status" => {
                 let (summary, index) = status::status_with_index(&self.cfg, &self.meta);
                 ToolOutput::Text(format!(
@@ -203,7 +211,7 @@ impl ZurvanServer {
                 let graph = args.get("graph").and_then(Value::as_bool).unwrap_or(true);
                 let limit = i("limit").unwrap_or(10).clamp(1, 50) as usize;
                 ToolOutput::Text(match context::bundle(&self.search, &topic, hybrid, graph, limit, progress) {
-                    Err(e) => format!("Error building context for '{topic}': {e}"),
+                    Err(e) => return ToolOutput::ArgError(format!("Error building context for '{topic}': {e}")),
                     Ok(b) => {
                         let mut parts = Vec::new();
                         let extra: Vec<String> = status::graph_part(&self.cfg, &self.meta, b.graph).into_iter().collect();
@@ -219,21 +227,21 @@ impl ZurvanServer {
             }
             "zurvan_orient" => {
                 let limit = i("limit").unwrap_or(10).clamp(1, 50) as usize;
-                ToolOutput::Text(self.orient_tool(&s("topic"), limit, progress))
+                ToolOutput::from(self.orient_tool(&s("topic"), limit, progress))
             }
             "zurvan_search" => {
                 let hybrid = args.get("hybrid").and_then(Value::as_bool).unwrap_or(true);
                 let limit = i("limit").unwrap_or(10).clamp(1, 50) as usize;
-                ToolOutput::Text(self.search_tool(&s("query"), hybrid, limit, progress))
+                ToolOutput::from(self.search_tool(&s("query"), hybrid, limit, progress))
             }
             "zurvan_graph_neighbours" => {
                 let conn = store::open_graph(&self.cfg);
-                ToolOutput::Text(graph::neighbours_tool(conn.as_ref().map_err(Clone::clone), &s("path_or_node_id"), i("limit"), i("cursor")))
+                ToolOutput::from(graph::neighbours_tool(conn.as_ref().map_err(Clone::clone), &s("path_or_node_id"), i("limit"), i("cursor")))
             }
             "zurvan_graph_expand" => {
                 let conn = store::open_graph(&self.cfg);
                 let depth = i("depth").unwrap_or(2).clamp(1, 5) as u32;
-                ToolOutput::Text(graph::expand_tool(conn.as_ref().map_err(Clone::clone), &s("path_or_node_id"), depth, i("limit"), i("cursor")))
+                ToolOutput::from(graph::expand_tool(conn.as_ref().map_err(Clone::clone), &s("path_or_node_id"), depth, i("limit"), i("cursor")))
             }
             // Python raises here and the SDK masks an unexpected exception's
             // message: the result is exactly "Error executing tool <name>",
@@ -242,7 +250,7 @@ impl ZurvanServer {
                 Ok(g) => ToolOutput::Stats { nodes: g.nodes, edges: g.edges },
                 Err(_) => ToolOutput::ArgError("Error executing tool zurvan_graph_stats".into()),
             },
-            other => ToolOutput::Text(format!("Error: {other} not implemented in this build.")),
+            other => ToolOutput::ArgError(format!("Error: {other} not implemented in this build.")),
         }
     }
 
@@ -258,10 +266,9 @@ impl ZurvanServer {
 fn to_result(out: ToolOutput) -> CallToolResult {
     match out {
         ToolOutput::Text(t) => {
-            let err = is_error_text(&t);
             let mut r = CallToolResult::success(vec![ContentBlock::text(t.clone())]);
             r.structured_content = Some(json!({ "result": t }));
-            r.is_error = Some(err);
+            r.is_error = Some(false);
             r
         }
         ToolOutput::Stats { nodes, edges } => {
@@ -344,7 +351,7 @@ impl ServerHandler for ZurvanServer {
             me.dispatch_with_progress(&name, &args, &report)
         })
         .await
-        .unwrap_or_else(|e| ToolOutput::Text(format!("Error: tool task failed: {e}")));
+        .unwrap_or_else(|e| ToolOutput::ArgError(format!("Error: tool task failed: {e}")));
         // The sender is gone with the closure; let the last notes out before the result.
         if let Some(f) = forwarder {
             let _ = f.await;
@@ -486,7 +493,7 @@ mod tests {
     #[test]
     fn orient_labels_its_top_pages_as_live_files_at_the_ledger_revision() {
         let (_d, s) = orient_store(Some(42));
-        let out = s.orient_tool("the seed page", 10, &|_, _| {});
+        let out = s.orient_tool("the seed page", 10, &|_, _| {}).unwrap();
         assert!(out.contains("\n\n## Top pages (live files, ledger rev 42)\n\n[wiki/a.md"), "{out}");
         assert!(!out.contains("\n## Top pages\n"), "the bare header is gone: {out}");
     }
@@ -494,7 +501,7 @@ mod tests {
     #[test]
     fn orient_header_says_unknown_when_there_is_no_ledger() {
         let (_d, s) = orient_store(None);
-        let out = s.orient_tool("the seed page", 10, &|_, _| {});
+        let out = s.orient_tool("the seed page", 10, &|_, _| {}).unwrap();
         assert!(out.contains("\n\n## Top pages (live files, ledger rev ?)\n\n"), "{out}");
     }
 }

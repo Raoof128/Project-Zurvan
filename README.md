@@ -22,7 +22,7 @@ This README describes the feature set up to Phase 18. Later work is recorded in 
 - **A knowledge ledger and a claim ledger** (`zurvan claim ...`, `zurvan decision supersede OLD --by NEW --reason "Revised scope"`): revisions, evidence selectors and supersession links.
 - **[Automatic refresh after log edits](docs/TESTING.md#automatic-refresh-after-log-edits)** with `zurvan refresh watch`. Run `zurvan refresh once` for one reconciliation or `zurvan refresh status` to inspect the last result.
 - **Opt-in [incremental search refresh](docs/TESTING.md#incremental-search-refresh)** with `zurvan index search --incremental --prepare-cache`. The first build seeds the inventory. Subsequent small edits update a private database copy before publication.
-- **A Rust MCP server** in `rust/zurvan-mcp`, alongside the Python one.
+- **Two local MCP servers.** The [Rust server](docs/mcp/rust-server.md) and Python reference expose the same 20 tools. Both support bounded page reads and report tool failures through `isError`.
 - **Evaluation and routing.** The December 17 sealed test did not meet the declared improvement threshold. The December 19 hash-prefix change applies to Python's opt-in `zurvan search "identifier" --plan`. Default retrieval is unchanged.
 - **Agent instructions.** [Install the shared Zurvan skill](docs/SETUP.md#install-the-zurvan-skill) for Codex and Claude Code. Server configuration is separate.
 
@@ -131,7 +131,7 @@ python scripts/doctor_mcp.py
 python scripts/install_mcp_config.py --client claude-code --readonly
 ```
 
-**Available MCP tools:** `zurvan_search` · `zurvan_context` · `zurvan_remember` · `zurvan_decision_add` · `zurvan_graph_stats` · `zurvan_graph_neighbours` · and more.
+Start with `zurvan_status`, search for a specific phrase with `zurvan_search` and open a result with `zurvan_read_page`. Use the next `offset` in the response to continue. The [MCP API](docs/API.md#exposed-mcp-tools) lists the tools, resources and prompts.
 
 > Write mode is disabled by default. Generate write-enabled settings only for an authorized workflow.
 > See [MCP Security](docs/mcp/security.md) for the full security model.

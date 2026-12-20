@@ -77,23 +77,23 @@ See `CLAUDE.md` for the agent quickstart (commands, layout).
 
 ## Change Entries
 
-### 2026-12-20f (Australia/Sydney) — Cross-project documentation checks
+### 2026-12-20i (Australia/Sydney) — MCP documentation and client instructions
 
 Raouf:
-- **Scope** — Check how the operator guides select stores and handle partial search results.
-- **Summary** — Dispatch refresh commands explicitly to the registered checkout. Explain hybrid warnings, decision comparison rules, local evidence review and the limits of the CLI version label.
-- **Files** — Federation, decisions, evidence and release guides, agent archive and change logs.
-- **Verification** — All 62 selected workspace, federation, decision, policy, evidence and status tests passed. The updated command examples parsed against the current CLI.
-- **Follow-ups** — Keep federated output private and check warnings before relying on project coverage.
+- **Scope** — Check the repository guides against the updated MCP servers and shared skill.
+- **Summary** — Explain page continuation, explicit tool errors, store selection, the claim reader and safe recovery after a write timeout. Correct the Codex quoting guidance and the shared startup text about edits to existing records.
+- **Files** — README, API, architecture, environment, setup, testing, MCP guides, shared server instructions and project logs.
+- **Verification** — Checked 133 documentation files. Both protocol versions produced 175 matching cases and two expected evaluation differences per version. The live guides passed the local link and CLI checks.
+- **Follow-ups** — Rebuild Rust when editing the embedded instructions and reconnect clients after upgrading.
 
-### 2026-12-20e (Australia/Sydney) — Zurvan skill and documentation audit
+### 2026-12-20h (Australia/Sydney) — Zurvan skill for Codex and Claude Code
 
 Raouf:
-- **Scope** — Review the public documentation and align the Zurvan skill for Codex and Claude Code.
-- **Summary** — Document managed writes, project selection, refresh verification, the actual MCP surface and archive limits. Correct setup, publication and recovery examples. Record the sealed planner result and preserve dated evidence. Add working links for entries archived verbatim.
-- **Files** — Shared skill, README, agent instructions, operator guides, workflow examples, status receipts and generated index, changelog and archive.
-- **Verification** — Audited 128 Markdown files and five structured documentation files. Checked 37 public URL destinations. Both clients listed the updated skill. Both servers listed 20 tools, six fixed resources, one resource template and four prompts. An isolated first build indexed 4,937 chunks and returned the ingested example. After supplying the local audit inputs, 320 targeted tests passed. Both additional offline MiniLM lifecycle tests passed.
-- **Follow-ups** — Historical command fragments remain as evidence. Use the current guides for execution. The separate Rust candidate still requires deployment qualification.
+- **Scope** — Bring the shared skill and both personal installations up to date with the MCP reader.
+- **Summary** — Document character offsets, explicit error flags, selected indexes, model startup, safe handling of timed-out writes and the scope of the Python evaluation tools.
+- **Files** — Shared Zurvan skill, agent instructions, change log and agent archive.
+- **Verification** — Both clients discovered the skill outside the checkout. The installed files matched the reviewed source. All 20 tool names and 11 referenced paths were checked. All 45 selected MCP tests passed.
+- **Follow-ups** — Use a fresh session if a client still has the previous instructions in context.
 
 Newest first. Entries older than the most recent two are archived **verbatim** in
 [docs/agents-history.md](docs/agents-history.md); append new entries here per the change protocol.

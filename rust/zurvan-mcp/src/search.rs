@@ -402,12 +402,13 @@ impl SearchState {
     }
 
     fn model_loaded(&self) -> bool {
-        matches!(*self.embedder.lock().unwrap(), ModelSlot::Loaded(_))
+        self.embedder.try_lock().is_ok_and(|slot| matches!(*slot, ModelSlot::Loaded(_)))
     }
 
     /// The model's state for `zurvan_status` without loading it.
     pub fn model_status(&self) -> String {
-        match &*self.embedder.lock().unwrap() {
+        let Ok(slot) = self.embedder.try_lock() else { return "Model: loading".into() };
+        match &*slot {
             ModelSlot::Loaded(_) => "Model: loaded (all-MiniLM-L6-v2, candle CPU)".into(),
             ModelSlot::Failed(_, e) => format!("Model: unavailable ({e})"),
             ModelSlot::Untried => match locate_model() {
@@ -1066,4 +1067,13 @@ mod tests {
     }
 
     const NONCURRENT_FOR_TEST: [&str; 4] = ["superseded", "retracted", "orphaned", "erased"];
+
+    #[test]
+    fn status_does_not_wait_for_model_initialisation() {
+        let (_dir, cfg) = mock_store();
+        let state = SearchState::with_model_loader(cfg, std::time::Duration::ZERO, || unreachable!());
+        let _loading = state.embedder.lock().unwrap();
+        assert_eq!(state.model_status(), "Model: loading");
+        assert!(!state.model_loaded());
+    }
 }

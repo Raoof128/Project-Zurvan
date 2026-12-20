@@ -40,6 +40,17 @@ with, so a mock-env session querying a `sentence_transformers` index still
 gets meaningful similarity scores. Rebuilds reuse stored embeddings for
 unchanged chunks, so re-indexing after edits only embeds what changed.
 
+## MCP process and store
+
+The client starts a server with its own environment. Check the values in that process when the CLI and MCP return different results.
+
+| Variable | Purpose |
+|---|---|
+| `ZURVAN_ROOT` | Store containing the wiki, graph and ledger. |
+| `ZURVAN_SEARCH_DB` | Overrides the search index for queries, counts and freshness. The default is `data/search.sqlite` under the store. |
+| `ZURVAN_CODE_ROOT` | Checkout containing the Rust server's Python bridge. The default is the checkout used for the build. |
+| `ZURVAN_PYTHON` | Absolute path to the interpreter for Rust claim lookup, history, writes and evaluation. |
+
 ## MCP Server Security
 
 These variables strictly control what an external agent (like Claude Code) can do when connected via the Model Context Protocol.
