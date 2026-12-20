@@ -384,6 +384,31 @@ A candidate should improve a predeclared resource metric while meeting quality n
 
 ## 12. Implementation order and stop conditions
 
+### 15 December 2026 update
+
+Start the [Package D refresh plan](../plans/2026-12-15-refresh-and-first-search.md) alongside Package C. The October dependency table below is preserved as the original record. This update advances performance engineering without changing promotion requirements.
+
+| Priority | Work | Decision before moving on |
+|---|---|---|
+| 1 | Replace costly Markdown link matching and index authorized graph targets | Compare graph digests and end-to-end publication times. Stop here for graph work if the full build meets its target. |
+| 2 | Prepare final-path metadata and generation-bound vectors before publication | Existing and fresh clients must read a complete generation. Include preparation in the time to searchable results. |
+| 3 | Add a path index and use it after authorization in Z3b | Compare IDs, scope, order and end-to-end latency. Keep the Rust parity gate. |
+| 4 | Trial differential updates on an independent staged copy | Demonstrate matched full-build equivalence, external-content FTS consistency and crash recovery. Keep full rebuild as fallback. |
+
+The [December record](../../../CHANGELOG.md#2026-12-15b-australiasydney--refresh-research-and-upgrade-plan) separates live measurements from private prototypes. The 15 s small search refresh target remains exploratory because the three validation probes alone took 21.682 s. Z3a.1 remains opt-in. A renewed sealed suite is still required before promotion. Z4, model selection and later investigation work retain their existing scope.
+
+The [revision 4515 follow-up](../plans/2026-12-15-refresh-and-first-search.md#publication-follow-up) adds a second live observation and the isolated reader check. The next decision is whether the scanner alone meets the full graph target on a paired snapshot. Keep the candidate lookup optimization separate until that comparison is available.
+
+### 20 December 2026 update
+
+The [first search after publication](../plans/2026-12-15-refresh-and-first-search.md#first-search-after-publication-20-december-2026) improved from 1,367 to 418 ms at p95 on paired private replacements. A managed edit with 16 readers still took up to 1,749 ms for the first query. Avoid changing the default executable until that gap and device qualification are resolved.
+
+The [automatic refresh and contention study](../plans/2026-12-15-refresh-and-first-search.md#automatic-refresh-and-reader-contention-20-december-2026) adds an optional watcher and compares the installed server with the candidate. The first query after publication exceeded one second with 1, 4 and 16 clients. Keep the default server unchanged pending release qualification.
+
+The [paired search study](../plans/2026-12-15-refresh-and-first-search.md#exact-hybrid-search-follow-up-20-december-2026) covers the exact Rust hybrid path. On the generated scale fixture, warm stdio p95 fell from 138.57 to 83.37 ms. All 300 warm and 24 launch pairs returned identical results. Keep production qualification open. Measure validation and full cache streaming on updates, common-term FTS under contention and client startup with real embeddings before considering approximate retrieval or another index.
+
+### Original October sequence
+
 These are dependency-ordered work packages, not calendar estimates or authorisation to change production.
 
 | Order | Concrete deliverable | Completion evidence |

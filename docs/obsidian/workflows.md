@@ -15,16 +15,10 @@ Here is how Obsidian integrates with Zurvan's agent workflows.
    zurvan session close --topic "Refactor authentication" --summary "Done" --checks "make test"
    ```
 
-## Creating Nodes (Claims, Decisions, etc.)
+## Creating records
 
-1. In Obsidian, create a new note in the appropriate folder (e.g., `wiki/decisions/`).
-2. Insert the corresponding template from `wiki/templates/`.
-3. Fill in the YAML frontmatter and the content.
-4. Add wikilinks to connect it to the rest of the graph.
-5. The next time `zurvan graph rebuild` runs, your new node and edges will be ingested into the SQLite graph.
+Use the [managed commands](../API.md#writing-memory) for claims and decisions. Opening a page in Obsidian does not create a ledger record. Follow [refresh status](../TESTING.md#automatic-refresh-after-log-edits) after changes and verify both indexes.
 
-## Reviewing Agent Work
+## Reviewing agent work
 
-When an AI agent (like Claude Code or Cursor) completes a task, it logs its work using `zurvan agent postedit`.
-1. Open `wiki/log.md` in Obsidian.
-2. Review the structured post-edit logs directly in the editor.
+When authorized, an agent can record a handoff with `zurvan agent postedit --summary "Reviewed links" --files README.md --checks "Checked links"`. Open `wiki/log.md` to check the entry and follow its references.

@@ -146,7 +146,26 @@ EXCLUDED_PATH_PREFIXES = (
 )
 
 
-def scan_markdown_files(root: Path | str | None = None):
+def _strict_markdown_files(directory: Path):
+    """A missing subtree in a refresh is a deletion, so never swallow walk errors."""
+    def fail(error):
+        raise error
+
+    if directory.is_symlink():
+        raise ValueError("refusing a symlinked input directory")
+    for parent, dirs, files in os.walk(directory, onerror=fail):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("traces", "raw")]
+        if any((Path(parent) / d).is_symlink() for d in dirs):
+            raise ValueError("refusing a symlinked input subtree")
+        for name in files:
+            if name.endswith(".md") and not name.startswith("."):
+                path = Path(parent) / name
+                if path.is_symlink() or not path.is_file():
+                    raise ValueError("expected a regular Markdown input")
+                yield str(path)
+
+
+def scan_markdown_files(root: Path | str | None = None, *, strict: bool = False):
     """Scans wiki/, docs/ and the named root documents under the repo root,
     ignoring raw/ and derived trace mirrors. Returns repo-relative paths so
     chunk IDs stay stable no matter which working directory the process was
@@ -163,7 +182,9 @@ def scan_markdown_files(root: Path | str | None = None):
     for directory in ["wiki", "docs"]:
         dir_path = base / directory
         if dir_path.exists():
-            for filepath in glob.glob(str(dir_path / "**" / "*.md"), recursive=True):
+            paths = (_strict_markdown_files(dir_path) if strict else
+                     glob.glob(str(dir_path / "**" / "*.md"), recursive=True))
+            for filepath in paths:
                 rel = os.path.relpath(filepath, base)
                 if excluded_dirs.intersection(rel.split(os.sep)):
                     continue
@@ -175,6 +196,8 @@ def scan_markdown_files(root: Path | str | None = None):
                     continue
                 files.append(rel)
     for name in ROOT_INDEX_FILES:
+        if strict and (base / name).is_symlink():
+            raise ValueError("refusing a symlinked root document")
         if (base / name).is_file():
             files.append(name)
     return files

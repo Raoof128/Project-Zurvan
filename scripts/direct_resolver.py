@@ -107,15 +107,21 @@ def page_list(view: StoreView) -> tuple:
     return _cached(view, "pages", (root / "wiki", root / "docs"), build)
 
 
-def allowed_page_list(view: StoreView) -> tuple:
-    """`page_list` filtered by the MCP read allow-list, computed once per generation:
-    checking 16,781 pages per query cost 5.3 s (Z3a-2 G5 failure, 13 Dec 2026)."""
-    root = Path(view.root)
+def allowed_page_list(view: StoreView, candidates=None, *, limit: int | None = None) -> tuple:
+    """Filter stored names in rank order, before deciding uniqueness or applying a cap.
 
-    def build():
-        return tuple(p for p in page_list(view) if readable_target(p, root=view.root) is not None)
-
-    return _cached(view, "allowed_pages", (root / "wiki", root / "docs"), build)
+    Only the directory listing is cached. A deep symlink or file can change
+    without invalidating its stamp, so recheck each candidate before use.
+    """
+    pages = page_list(view) if candidates is None else candidates
+    kept = []
+    for page in pages:
+        if limit is not None and len(kept) >= limit:
+            break
+        target = readable_target(page, root=view.root)
+        if target is not None and os.path.isfile(target):
+            kept.append(page)
+    return tuple(kept)
 
 
 def _claim_map(view: StoreView) -> dict:

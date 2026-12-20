@@ -16,7 +16,7 @@ zurvan project list
 
 ## Switching Projects
 
-Make a project the default target:
+Set the current registry selection.
 
 ```bash
 zurvan project use my-project
@@ -24,7 +24,7 @@ zurvan project use my-project
 
 ## Running Commands Against a Project
 
-If you don't want to switch your default project, you can pass the `--project` flag to run a command against a specific one:
+Use a leading `--project` to select a registered checkout. Confirm store overrides before writing. A `--project` after `decision add` identifies the decision subject instead.
 
 ```bash
 zurvan --project my-project search "query"

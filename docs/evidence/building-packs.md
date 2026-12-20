@@ -23,8 +23,8 @@ zurvan evidence build \
 
 ## Exporting
 
-Packs are created internally first. To use them, export them to Markdown or JSON:
+Replace `PACK_ID` with the ID from the build. Inspect the pack before export.
 
 ```bash
-zurvan evidence export <pack-id> --format markdown
+zurvan evidence export PACK_ID --format markdown
 ```

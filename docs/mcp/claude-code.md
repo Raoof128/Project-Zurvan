@@ -1,45 +1,11 @@
-# Claude Code MCP Integration
+# Connect Claude Code to Zurvan
 
-Claude Code supports the Model Context Protocol directly via its `claude.json` configuration file.
+Use the interpreter from [Setup](../SETUP.md) in the Zurvan checkout. The [shared skill](../SETUP.md#install-the-zurvan-skill) supplies instructions independently of the MCP configuration.
 
-## 1. Quick Setup
-Run the Zurvan configuration generator to easily create the setup block:
 ```bash
 python scripts/install_mcp_config.py --client claude-code --readonly
 ```
 
-## 2. Manual Setup (Read-Only)
-Add the following to your project's `.claude.json` or the global config:
+The generator prints a JSON object after its introduction. Merge only the `zurvan` entry under `mcpServers` into the appropriate private configuration. Preserve existing entries. Keep absolute local paths and secrets out of shared project files. Use the generated absolute interpreter, script path and environment. Check the store and model before connecting.
 
-```json
-{
-  "mcpServers": {
-    "zurvan": {
-      "command": "python",
-      "args": ["scripts/mcp_server.py"],
-      "env": {
-        "PYTHONPATH": "/absolute/path/to/Project-Zurvan",
-        "ZURVAN_MCP_READONLY": "1",
-        "ZURVAN_MCP_TRANSPORT": "stdio",
-        "ZURVAN_MCP_ALLOW_RAW_READ": "0",
-        "ZURVAN_EMBED_PROVIDER": "mock"
-      }
-    }
-  }
-}
-```
-
-## 3. Write Mode (Advanced)
-If you want Claude Code to act as an autonomous researcher that can add claims, decisions, and questions to your wiki:
-
-1. Read [security.md](security.md) to understand the risks.
-2. Change `"ZURVAN_MCP_READONLY"` to `"0"` in your configuration.
-3. Test it by asking Claude Code: `Can you add a decision to Zurvan about our choice of framework?`
-
-## Rust engine (faster drop-in)
-`python scripts/install_mcp_config.py --client claude-code --write-mode --engine rust`
-prints an entry for the Rust server (`rust/zurvan-mcp`): same tools and
-answers, about 50× faster search. Build, verify and roll back: [rust-server.md](rust-server.md).
-
-## Verifying
-After restarting Claude Code, you can type `/mcp` or `mcp servers` (depending on the version) to ensure the `zurvan` server is connected and the tools are exposed.
+For a [verified Rust build](rust-server.md), generate the entry again with `--engine rust`. Keep the working entry for rollback. Reconnect, check `/mcp` and ask for `zurvan_status` and a known page. Verify the selected store and revisions. Review [MCP security](security.md) before considering write mode.

@@ -2,20 +2,24 @@
 
 Local-first knowledge engine: raw sources → Markdown wiki (`wiki/`) + SQLite
 indexes (`data/`), with hybrid search, a knowledge graph, audit traces, an
-egress boundary, and an MCP server. No cloud, no web app; Obsidian-compatible.
+egress boundary, and an MCP server. Optional remote extraction, a local review web app and Obsidian support.
 
 **The code is tracked. The knowledge base is not.** Only `.gitkeep` markers
-under `wiki/` are in git — `.gitignore:94` (`wiki/**`) keeps every page private
+under `wiki/` are in git — `.gitignore` (`wiki/**`) keeps every page private
 by default. A fresh clone has code and an empty knowledge base, by design.
 
 ## Commands
 
+Read the [Zurvan skill](.claude/skills/zurvan/SKILL.md) for cross-project use. Run tests and rebuild gates only against disposable stores. Some evaluation commands require private instruments. Check [setup](docs/SETUP.md) and [testing](docs/TESTING.md) first.
+
 ```bash
 PYTHONPATH=. python -m pytest -q          # full test suite (must be 0 failed)
-bash scripts/check.sh                     # full quality gate, 25 gates (gate 0 = Boundary)
+bash scripts/check.sh                     # full quality gate, gates 0 through 25
 PYTHONPATH=. python scripts/public_repo_guard.py  # must pass before any commit
 PYTHONPATH=. python scripts/cli.py <cmd>  # the `zurvan` CLI (search, context, graph, trace, eval, boundary, ...)
 scripts/zurvan <cmd>                      # same CLI; picks a python that HAS the deps (bare python3 may not)
+scripts/zurvan refresh status             # inspect the worker before rebuilding
+scripts/zurvan refresh once               # reconcile if no publisher is running
 PYTHONPATH=. python scripts/cli.py index search   # rebuild search index (data/search.sqlite)
 PYTHONPATH=. python scripts/cli.py graph rebuild  # rebuild graph (data/graph.sqlite)
 PYTHONPATH=. python scripts/eval_search.py --hybrid --min-top3 0.6   # retrieval gate
@@ -163,10 +167,10 @@ not verification.
 ## Memory write-back (do this before finishing a session)
 
 Zurvan only helps future sessions if this one writes back. The CLI write
-commands work regardless of MCP read-only mode:
+commands have independent permissions. Use only authorized writes in the intended store. Replace all sample inputs with verified data.
 
 ```bash
-PYTHONPATH=. python scripts/cli.py decision add --title "..." --reason "..." --status accepted --tags ...
+PYTHONPATH=. python scripts/cli.py decision add --title "..." --reason "..." --status accepted --project example --tags topic
 PYTHONPATH=. python scripts/cli.py claim add --text "..." --source "docs/x.md" --evidence "<verbatim quote>" --confidence high
 PYTHONPATH=. python scripts/cli.py question add --question "..." --reason "..."
 PYTHONPATH=. python scripts/cli.py agent postedit --summary "..." --files a.py b.py --checks "pytest"

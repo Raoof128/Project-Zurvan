@@ -1,10 +1,5 @@
-# Citation Appendix
+# Citation appendix
 
-Zurvan automatically generates a structured appendix for every published report.
-It includes:
-- Evidence IDs.
-- The originating project space.
-- Exact file paths inside the project.
-- Content hash for verification.
+The appendix builder matches report citations to evidence IDs. The JSON representation includes the project, relative path, title, excerpt and an eight-character prefix of a hash of the serialized evidence item. Treat it as a short identifier. Verify any important claim against the original source.
 
-Missing mappings are flagged securely, ensuring reports without evidence cannot be shared implicitly.
+A missing item appears as `MISSING` with an empty hash. Resolve missing or unknown references before sharing. Rendered formats can show fewer fields than JSON.

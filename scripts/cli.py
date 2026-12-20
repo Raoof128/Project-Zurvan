@@ -31,13 +31,17 @@ def _run_script(script_name: str, extra_args: list[str] | None = None,
     propagate its exit code. Previously these used a bare `python` and
     CWD-relative paths (broken from any other directory) and always exited 0
     even when the child failed (e.g. `zurvan eval search --min-top3`)."""
-    cmd = [sys.executable, str(PROJECT_ROOT / "scripts" / script_name)] + (extra_args or [])
-    # `env` is passed ONLY when a caller supplied one. Every other subcommand
-    # keeps the exact call it had, which matters because the CLI smoke stubs
-    # `subprocess.run` with a fixed signature — an unconditional `env=None`
-    # broke it, and a keyword argument is not worth a test edit.
+    # Helpers belong to this installation. The store may contain unrelated
+    # scripts and a relative override must stay pinned when the child changes cwd.
+    helper = Path(__file__).resolve().parent / script_name
+    cmd = [sys.executable, str(helper)] + (extra_args or [])
+    store = PROJECT_ROOT
+    if os.environ.get("ZURVAN_ROOT"):
+        store = Path(os.environ["ZURVAN_ROOT"]).resolve()
+        env = {**(env or {}), "ZURVAN_ROOT": str(store)}
+    # Preserve the original subprocess signature for ordinary CLI calls.
     extra = {"env": {**os.environ, **env}} if env else {}
-    result = subprocess.run(cmd, cwd=str(PROJECT_ROOT), **extra)
+    result = subprocess.run(cmd, cwd=str(store), **extra)
     if result.returncode != 0:
         sys.exit(result.returncode)
 
@@ -449,11 +453,20 @@ def _main():
     # zurvan audit
     subparsers.add_parser("audit", help="Audit the wiki")
     
+    refresh = subparsers.add_parser("refresh", help="Synchronize search and graph after edits")
+    refresh.add_argument("action", choices=("once", "watch", "status", "install", "uninstall"))
+
     # zurvan index
     index_parser = subparsers.add_parser("index", help="Manage index")
     index_sub = index_parser.add_subparsers(dest="action")
     index_sub.add_parser("rebuild")
-    index_sub.add_parser("search")
+    index_search = index_sub.add_parser("search")
+    index_search.add_argument("--prepare-cache", action="store_true",
+                              help="Prepare Rust MCP vectors and metadata before publishing")
+    index_search.add_argument("--path-index", action="store_true",
+                              help="Index exact page paths for search --plan")
+    index_search.add_argument("--incremental", action="store_true",
+                              help="Update a private clone from a ledger snapshot, or seed a full path index")
     index_health_p = index_sub.add_parser(
         "health", help="Is the search index complete, consistent and real?")
     index_health_p.add_argument("--min-sources", type=int, default=0)
@@ -521,7 +534,9 @@ def _main():
     graph_parser = subparsers.add_parser("graph", help="Knowledge graph commands")
     graph_sub = graph_parser.add_subparsers(dest="action")
     
-    graph_sub.add_parser("rebuild", help="Rebuild graph from files")
+    graph_rebuild = graph_sub.add_parser("rebuild", help="Rebuild graph from files")
+    graph_rebuild.add_argument("--profile", action="store_true",
+                               help="Print aggregate graph build timings as JSON")
     graph_sub.add_parser("stats", help="Show graph stats")
     
     graph_neighbours_parser = graph_sub.add_parser("neighbours", help="Show neighbours of a node")
@@ -1127,6 +1142,8 @@ def _main():
         print(bundle)
     elif args.command == "audit":
         _run_script("audit_wiki.py")
+    elif args.command == "refresh":
+        _run_script("auto_refresh.py", [args.action])
     elif args.command == "index" and args.action == "rebuild":
         # in-process, so the write lands inside this command's operation
         from scripts.rebuild_index import rebuild_index
@@ -1141,7 +1158,12 @@ def _main():
         # An explicitly set variable still wins, and a mock one still gets
         # refused, which is the point.
         from scripts.index_health import CANONICAL_MODEL, CANONICAL_PROVIDER
-        _run_script("rebuild_search_index.py", env={
+        extra = ["--prepare-cache"] if args.prepare_cache else []
+        if args.path_index:
+            extra.append("--path-index")
+        if args.incremental:
+            extra.append("--incremental")
+        _run_script("rebuild_search_index.py", extra, env={
             "ZURVAN_EMBED_PROVIDER": os.environ.get(
                 "ZURVAN_EMBED_PROVIDER", CANONICAL_PROVIDER),
             "ZURVAN_EMBED_MODEL": os.environ.get(
@@ -1217,7 +1239,7 @@ def _main():
             )
     elif args.command == "graph":
         if args.action == "rebuild":
-            _run_script("graph_build.py")
+            _run_script("graph_build.py", ["--profile"] if args.profile else [])
         elif args.action == "stats":
             from scripts.graph_query import get_stats
             stats = get_stats()

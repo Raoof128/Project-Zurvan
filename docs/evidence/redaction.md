@@ -1,12 +1,12 @@
 # Redaction in Evidence Packs
 
-Zurvan strictly guards privacy when sharing knowledge. All Evidence Packs run through a redaction engine by default.
+Default redaction uses patterns. Check the final excerpts, metadata and citations for private material, including anything the patterns miss.
 
 ## What is Redacted?
 
 1. **Absolute Paths**: E.g., `/Users/name/projects/` or `C:\Users\` are replaced with `[REDACTED_PATH]`.
 2. **Emails**: Replaced with `[REDACTED_EMAIL]`.
-3. **API Keys & Tokens**: Common high-entropy string patterns and AWS keys are replaced with `[REDACTED_TOKEN]`.
+3. **API Keys & Tokens**: Long tokens and matching access key patterns use `[REDACTED_TOKEN]` or `[REDACTED_AWS_KEY]`.
 4. **Phone Numbers**: Replaced with `[REDACTED_PHONE]`.
 
 ## Disabling Redaction

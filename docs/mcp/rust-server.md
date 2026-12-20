@@ -1,8 +1,6 @@
 # The Rust MCP server (`zurvan-mcp`)
 
-A drop-in replacement for `scripts/mcp_server.py`: the same 15 tools, 7
-resources and 4 prompts, the same argument schemas and the same answers, served
-by a native binary. Design: `docs/superpowers/specs/2026-10-19-rust-mcp-server-design.md`.
+The native server and `scripts/mcp_server.py` both advertise 20 tools, six fixed resources, one resource template and four prompts. Check parity against the intended build and store. Design document at `docs/superpowers/specs/2026-10-19-rust-mcp-server-design.md`.
 The Python server stays as the reference implementation and the fallback.
 
 ## What runs where
@@ -10,7 +8,7 @@ The Python server stays as the reference implementation and the fallback.
 | Tools | Engine |
 |---|---|
 | `zurvan_search`, `zurvan_context`, `zurvan_orient`, `zurvan_read_page`, `zurvan_status`, the three graph tools, all resources and prompts | Rust, native |
-| `zurvan_remember`, `zurvan_decision_add`, `zurvan_decision_set_project`, `zurvan_claim_add`, `zurvan_question_add`, `zurvan_eval_search`, `zurvan_validate_gold` | Python, one process per call through `scripts/mcp_bridge.py` |
+| `zurvan_remember`, `zurvan_decision_add`, `zurvan_decision_set_project`, `zurvan_decision_supersede`, `zurvan_claim_add`, `zurvan_claim_show`, `zurvan_claim_history`, `zurvan_claim_supersede`, `zurvan_claim_retract`, `zurvan_question_add`, `zurvan_eval_search`, `zurvan_validate_gold` | Python, one process per call through `scripts/mcp_bridge.py` |
 
 Writes stay in Python on purpose: each one goes through the same
 `scripts.mcp_tools` function and the same knowledge-ledger operation boundary as
@@ -24,7 +22,7 @@ cargo build --release --manifest-path rust/zurvan-mcp/Cargo.toml
 ```
 
 The binary is `rust/zurvan-mcp/target/release/zurvan-mcp` (about 10 MB). It
-needs no network at run time and no Python for reads. Query embeddings use the
+uses cached model weights for native retrieval. The Python bridge handles claim history and lookup as well as writes and evaluations. Query embeddings use the
 `all-MiniLM-L6-v2` weights already in the Hugging Face cache
 (`~/.cache/huggingface/hub/models--sentence-transformers--all-MiniLM-L6-v2/`);
 `ZURVAN_MODEL_DIR` points elsewhere.
@@ -34,16 +32,16 @@ needs no network at run time and no Python for reads. Query embeddings use the
 Print the config for your client and paste it where the generator says:
 
 ```bash
-python scripts/install_mcp_config.py --client claude-code --write-mode --engine rust
+python scripts/install_mcp_config.py --client claude-code --readonly --engine rust
 ```
 
 ```bash
-python scripts/install_mcp_config.py --client codex --write-mode --engine rust
+python scripts/install_mcp_config.py --client codex --readonly --engine rust
 ```
 
 The Rust entry differs from the Python one in two places: `command` is the
 binary (with `args = ["serve"]`), and `env` gains `ZURVAN_PYTHON`, the absolute
-interpreter the write bridge runs. Restart the client afterwards; a server that
+interpreter used by the bridge. Restart the client afterwards; a server that
 is already running keeps its old command.
 
 ## Verify
@@ -70,7 +68,7 @@ To compare the two servers on your own store (read-only; writes use throwaway
 stores the harness creates and removes):
 
 ```bash
-python scripts/mcp_parity.py --root <repo> --only listing,status,graph,search_hybrid
+python scripts/mcp_parity.py --root "$PWD" --only listing,status,graph,search_hybrid
 ```
 
 The console and the report (`~/.zurvan/parity/<time>.json`) carry case ids,
@@ -79,7 +77,7 @@ verdicts and sizes only — never page content, never an instrument query.
 ## Roll back
 
 ```bash
-python scripts/install_mcp_config.py --client claude-code --write-mode --engine python
+python scripts/install_mcp_config.py --client claude-code --readonly --engine python
 ```
 
 Paste the printed Python entry back and restart the client.
@@ -99,6 +97,9 @@ Paste the printed Python entry back and restart the client.
   eval calls tick every 2 s, a first hybrid search reports the vector-cache build
   and the model load.
 - `zurvan_status` adds `Serving:`, `Ledger:`, `Model:` and `Vector cache:` lines.
+  In the 19 December source, ready means the loaded map matches the displayed
+  index generation, embedding space and expected embedding count. A same-size
+  replacement needs its own map. Checking status does not build vectors.
 - **Reads are allow-listed.** `zurvan_read_page`, every `zurvan://` file
   resource, keyword search and the `source` of `zurvan_claim_add` read only `wiki/` (never `wiki/traces/`), `docs/`, `eval/` and
   `README.md`, `AGENTS.md`, `CLAUDE.md`, `CHANGELOG.md`, judged on the names the
@@ -111,11 +112,22 @@ Paste the printed Python entry back and restart the client.
 
 ## Operations
 
-- **FTS pool.** Hybrid search keeps four read-only connections per index
-  build, memory-mapped, and runs the full-text stage over four rowid ranges in
-  parallel. Each row's bm25 is the same as in one query (bm25's statistics are
-  table-wide), so results are identical; it is reopened when the index is
-  rebuilt.
+- **FTS pool.** Hybrid search seeks both rowid endpoints when opening a
+  generation and keeps up to four read-only, memory-mapped connections.
+  Each range uses table-wide BM25 statistics. The server normalizes across
+  all matches and maps weights to the current generation's vector rows.
+- **First scan.** Opening a generation now validates the file and loads the row map.
+  The first query computes dot products and lengths together in blocks of 1,024.
+  Concurrent queries share initialized lengths through a per-block `OnceLock`.
+  On macOS the initial 384-dimensional scan uses at most 1.5 MiB per active
+  worker for a positional read from the same leased file. A short read falls
+  back to its mapping. The first mapped pass can add latency to the next query.
+  Measure at least three calls after replacement.
+- **Hybrid scoring.** Keyword matching and exact cosine scoring overlap.
+  The two score arrays are local to one request and require up to 16 bytes
+  per vector in addition to match lists and selection buffers. If a claim is
+  hidden, the server reuses these scores to select a deeper set and checks
+  visibility again. Scores are never reused between requests.
 - **Keyword cache.** `data/cache/keyword-<key>.zkw` (0600) holds the
   lowercased text of every readable file, memory-mapped and shared by all
   servers; it is built at start-up and reused across restarts. Each query
@@ -123,15 +135,25 @@ Paste the printed Python entry back and restart the client.
   file's identity (device, inode, size, mtime), so an edit is seen at once (the
   changed file is read fresh). After 256 changed files it is rebuilt. Results
   are exactly those of the uncached scan.
+- **Prepare during rebuild.** `zurvan index search --prepare-cache` rebuilds and replaces the selected search index. It also prepares the next generation's vector file and metadata before the SQLite swap. Use an absolute index path in the selected store's `data/` directory. The cache directory must be private (0700) and owned by the user. Budget space for the existing cache, the new matrix and any active older generations. Each 384-dimensional row adds 1,608 bytes to the 128-byte header. New readers validate the full embedding identity in bytes 88–119. An older cache without this field on a stamped index may require a one-time rebuild.
+- **Failure behavior.** A preparation error stops the switch. A directory sync error after the switch leaves the complete new cache in place. The next prepared rebuild cleans abandoned temporary files. Cleanup skips locked generations. The ordinary rebuild command still works without precomputation, and readers rebuild a missing cache on demand.
+- **Diagnostics.** With `ZURVAN_MCP_PROFILE=1`, the updated server writes only stage names and elapsed microseconds for its timing events to stderr. Stages include blocking queue, metadata, model load, query embedding, vector cache access, vector build, FTS pool access, FTS, semantic scan, selection and hydration with visibility checks. The `fts` and `semantic` stages can overlap. The `scoring` stage now measures fused top-k selection. Warm-up can overlap a request. Model load and vector build can occur inside other stages, so use wall time for totals.
 - **Index metadata.** `data/cache/meta-<key>.json` (0600) holds the counts
   `zurvan_status` reports for one index build, so a fresh server answers its
   first status in ~75 ms instead of rescanning `chunks` (~6.5 s).
-- **Vector cache.** The first hybrid search after an index rebuild (or the
+- **Vector cache.** Without preparation, the first hybrid search after a rebuild (or the
   background warm-up at start) writes `data/cache/vectors-<key>.zvec`: the
-  index's vectors as one memory-mapped matrix, about 490 MB, built in about 9 s.
+  index's vectors as one memory-mapped matrix. The October sample used about
+  490 MB. At revision 4513 the file held 496,103 vectors in 797,733,752 bytes.
   The key binds the index file's identity, build time and embedding space, so a
-  rebuilt index gets a new cache; the newest two are kept. The directory is 0700
+  rebuilt index gets a new cache. Cleanup keeps the newest two and leased maps. The directory is 0700
   and the files 0600. `zurvan-mcp build-cache` builds it ahead of time.
+  The December [refresh study](../superpowers/plans/2026-12-15-refresh-and-first-search.md)
+  found that renaming a prepared database can leave the vector file reusable
+  while invalidating the path-specific metadata lookup. The command's timer
+  starts after metadata lookup. Measure whole-process elapsed time and check
+  the served revision after publication. A loaded vector count alone cannot
+  establish readiness for a new generation.
   A server that cannot write `data/cache/` (a sandboxed session) builds a
   private copy in the temp directory instead (`zurvan-mcp-vectors/`, 0700,
   refused if it is a symlink or owned by another account) and never writes

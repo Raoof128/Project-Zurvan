@@ -1,16 +1,8 @@
-# Restore Snapshot
+# Inspecting a legacy archive
 
-Restoring a snapshot overwrites your current knowledge graph. For safety, Zurvan will **never** restore without explicit confirmation and always takes a pre-restore backup.
+Restore writes into the checkout containing `scripts/restore_snapshot.py`. It overlays files and can leave partial changes on error. It cannot recreate missing registry or claim history. For full recovery use a [consistent backup](packaging.md).
 
-## Restore Process
-
-```bash
-zurvan snapshot restore <snapshot_name> --force
-```
-
-### Safety Guarantees
-
-1. **Explicit Confirmation**: Omitting `--force` will cause the command to abort.
-2. **Safety Backup**: Before extracting the snapshot, Zurvan creates a backup of your current `wiki/` and `data/` in `dist/backups/`.
-3. **No Raw Writes**: The restore process actively blocks any files attempting to extract into the `raw/` directory.
-4. **Path Traversal Protection**: Any paths attempting to write outside the Zurvan root (e.g., `../../etc/passwd`) are caught and blocked immediately.
+1. Use a separate disposable checkout. Inspect the trusted archive and verify its contents against the matching manifest. Reject unexpected entries, links and raw files. Keep the original installation untouched.
+2. Place a private copy under the disposable checkout's `dist/snapshots/`. Verify the selected executable and archive name with `scripts/zurvan snapshot list`.
+3. Only in that checkout, after confirming overwrite is intended, run `scripts/zurvan snapshot restore ARCHIVE_NAME.tar.gz --force`. Without the flag the operation refuses to proceed.
+4. Review the restored files before use. The pre-restore archive in `dist/backups/` covers existing wiki, docs, eval, data, AGENTS and CHANGELOG. It omits README and cannot automatically undo a partial extraction. Do not point a production client at the result.

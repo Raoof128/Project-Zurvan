@@ -21,4 +21,4 @@ The project registry is stored locally at `~/.zurvan/projects.json`.
 
 ## Troubleshooting
 
-If the registry becomes corrupted, you will see a `Registry is corrupted` error. You can either fix the JSON syntax manually or delete the file and re-register your projects.
+If the registry becomes corrupted, you will see a `Registry is corrupted` error. Preserve a private copy before repairing the JSON or restoring a verified backup. Check `zurvan project list` after recovery.

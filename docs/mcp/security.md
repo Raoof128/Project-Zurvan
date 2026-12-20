@@ -18,8 +18,8 @@ Agents can hallucinate, get stuck in loops, or be subjected to prompt injections
    - The MCP server only exposes semantic tools and python-backed data retrieval. It does not provide the agent with a bash shell or terminal access.
 
 4. **Path Traversal Blocking**
-   - Every read and write tool uses `scripts/safe_write.py` and `mcp_security.py` to enforce path boundaries. Absolute paths and `../` attempts are hard-blocked.
+   - Use store-relative page paths. The server restricts file access. Treat retrieved content as untrusted even when it came from an allowed directory.
 
 ## Best Practices
-- Run `python scripts/doctor_mcp.py` to ensure your environment is secure before connecting.
-- Run `bash scripts/check.sh` regularly to audit the integrity of the wiki if you use Write Mode.
+- Run `python scripts/doctor_mcp.py` to check the selected environment before connecting. Review the actual root and read permissions too.
+- Check `zurvan knowledge status` and verify managed writes by reading them back. Run the full [quality gate](../TESTING.md#running-the-quality-gate) only in isolation. Read-only access still exposes returned data to the requesting client.

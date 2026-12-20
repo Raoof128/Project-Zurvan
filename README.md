@@ -3,7 +3,7 @@
 > **Local-first LLM knowledge engine** — ingest any document, extract structured knowledge, and query it via hybrid search, graph expansion, or MCP agent memory.
 
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue?logo=python&logoColor=white)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-4%2C129-brightgreen)](docs/TESTING.md)
+[![Tests](https://img.shields.io/badge/tests-verification-blue)](docs/TESTING.md)
 [![Obsidian](https://img.shields.io/badge/Obsidian-compatible-7c3aed?logo=obsidian&logoColor=white)](docs/obsidian/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20server-orange)](docs/mcp/)
@@ -14,12 +14,17 @@
 
 ## Current status (December 2026)
 
+The [15 December refresh plan](docs/superpowers/plans/2026-12-15-refresh-and-first-search.md) brings graph parsing and first-search readiness forward alongside Z3b. Its timings come from live observations and isolated prototypes. See the [status index](docs/status/index.md) for implementation and promotion evidence.
+
 This README describes the feature set up to Phase 18. Later work is recorded in [CHANGELOG.md](CHANGELOG.md) and summarised for contributors in [CLAUDE.md](CLAUDE.md). The main additions since then:
 
 - **Boundary**, an egress gate that runs first in the quality gate.
-- **A knowledge ledger and a claim ledger** (`zurvan claim ...`, `zurvan decision supersede`): revisions, evidence selectors and supersession links.
+- **A knowledge ledger and a claim ledger** (`zurvan claim ...`, `zurvan decision supersede OLD --by NEW --reason "Revised scope"`): revisions, evidence selectors and supersession links.
+- **[Automatic refresh after log edits](docs/TESTING.md#automatic-refresh-after-log-edits)** with `zurvan refresh watch`. Run `zurvan refresh once` for one reconciliation or `zurvan refresh status` to inspect the last result.
+- **Opt-in [incremental search refresh](docs/TESTING.md#incremental-search-refresh)** with `zurvan index search --incremental --prepare-cache`. The first build seeds the inventory. Subsequent small edits update a private database copy before publication.
 - **A Rust MCP server** in `rust/zurvan-mcp`, alongside the Python one.
-- **Evaluation hygiene.** Z1a is closed. Z1b, the sealed evaluation, closed on 13 December 2026, when the live broker refused a run after the suite's budget was spent. A future promotion needs a newly sealed suite.
+- **Evaluation and routing.** The December 17 sealed test did not meet the declared improvement threshold. The December 19 hash-prefix change applies to Python's opt-in `zurvan search "identifier" --plan`. Default retrieval is unchanged.
+- **Agent instructions.** [Install the shared Zurvan skill](docs/SETUP.md#install-the-zurvan-skill) for Codex and Claude Code. Server configuration is separate.
 
 Known limits:
 
@@ -52,23 +57,15 @@ Zurvan turns raw documents (Markdown, PDF, plain text, images) into a **linked, 
 
 ## Quick Start
 
-```bash
-pip install -r requirements.txt
-export PYTHONPATH=.
-```
+Follow [Setup](docs/SETUP.md) to install the wrapper and model, ingest a sample document and publish the first search and graph indexes. The examples below assume that environment and a current store.
 
-### 1. Ingest a source
+### 1. Add a source
 
-```bash
-python scripts/ingest.py raw/notes/my-doc.md
-```
+For a new, approved file, run `python -m scripts.ingest raw/notes/design.md` from the checkout. Inspect the generated source page. If extraction is needed, review the provider and data permissions first. The default mock extractor generates test data. Use it only in an isolated fixture. For real sources, configure an approved provider first. Use the actual generated path, for example `python -m scripts.extract --source wiki/sources/design.md`.
 
-### 2. Extract knowledge
+### 2. Refresh after writes
 
-```bash
-# Uses mock LLM by default — set ZURVAN_LLM_PROVIDER=openai|anthropic for real extraction
-python scripts/extract.py --source wiki/sources/my-doc.md.md
-```
+Check `zurvan refresh status`. Let an active worker finish or use `zurvan refresh once` when no publisher is running. Verify both revisions with `zurvan knowledge status`.
 
 ### 3. Search and retrieve context
 
@@ -109,12 +106,13 @@ zurvan trace replay trace-20260614T010203Z-abcdef12
 | Provider | Env var | Notes |
 |---|---|---|
 | `mock` *(default)* | — | Deterministic; safe for dev/test |
+| `ollama` | `OLLAMA_BASE_URL` | Local model server |
 | `openai` | `OPENAI_API_KEY` | GPT-4o / GPT-5 |
 | `anthropic` | `ANTHROPIC_API_KEY` | Claude via raw `urllib` — no SDK dependency |
 
 ```bash
 export ZURVAN_LLM_PROVIDER=anthropic
-export ANTHROPIC_API_KEY=sk-ant-...
+# Supply ANTHROPIC_API_KEY through your private environment.
 ```
 
 See [Environment Variables](docs/ENVIRONMENT.md) for all options.
@@ -135,10 +133,10 @@ python scripts/install_mcp_config.py --client claude-code --readonly
 
 **Available MCP tools:** `zurvan_search` · `zurvan_context` · `zurvan_remember` · `zurvan_decision_add` · `zurvan_graph_stats` · `zurvan_graph_neighbours` · and more.
 
-> Write mode is disabled by default. To opt in: `python scripts/mcp_server.py --write`.
+> Write mode is disabled by default. Generate write-enabled settings only for an authorized workflow.
 > See [MCP Security](docs/mcp/security.md) for the full security model.
 
-Client setup guides: [Claude Code](docs/mcp/claude-code.md) · [Cursor](docs/mcp/cursor.md) · [Codex-style Agents](docs/mcp/codex-style-agents.md)
+Client setup guides: [Codex](docs/mcp/codex.md) · [Claude Code](docs/mcp/claude-code.md) · [Cursor](docs/mcp/cursor.md) · [Codex-style Agents](docs/mcp/codex-style-agents.md)
 
 ---
 
@@ -226,32 +224,36 @@ Build citation-backed, redacted evidence packs and compose structured reports �
 
 ```bash
 # Evidence
-zurvan evidence pack
-zurvan evidence export
+zurvan evidence build --topic "Search architecture"
+# Substitute the IDs returned at each step.
+zurvan evidence export PACK_ID --format markdown
 
 # Reports
-zurvan report compose
-zurvan report validate
+zurvan report compose --pack PACK_ID
+zurvan report validate REPORT_ID
 
 # Review workbench (localhost only)
 zurvan review serve
 
 # Publish
-zurvan publish export --format markdown
-zurvan publish bundle
+zurvan publish validate REPORT_ID
+zurvan publish export REPORT_ID --format markdown
+zurvan publish bundle REPORT_ID
 ```
 
-All output is stored in `~/.zurvan/` — outside the git repo.
+The default output location is `~/.zurvan/`. Review configured paths, citations and sensitive material before sharing.
 
 ---
 
 ## Snapshots
 
+Read the [archive limitations](docs/release/snapshots.md) and [restore procedure](docs/release/restore.md) before use. Protect ledgers separately.
+
 ```bash
 zurvan doctor                                        # System health check
 zurvan version                                       # Version info
-zurvan snapshot create                               # Backup (excludes raw/)
-zurvan snapshot restore zurvan_snapshot_XYZ.tar.gz --force
+zurvan snapshot create                               # Partial archive, excludes raw/ by default
+zurvan snapshot list
 ```
 
 See [Release Packaging Guides](docs/release/) for portability and migration details.
@@ -271,8 +273,9 @@ wiki/         ← Generated Markdown vault (human-readable, Obsidian-compatible)
   syntheses/  ← Query-derived pages written via --save
   traces/     ← Markdown trace mirrors
   log.md      ← Grep-parseable audit log
-data/         ← Ephemeral SQLite caches (rebuild any time from wiki/)
-  registry.sqlite   ← Ingestion deduplication
+data/         ← Private ledgers and derived indexes
+  registry.sqlite   ← Ingestion records and knowledge revisions
+  claims.sqlite     ← Claim ledger and history
   search.sqlite     ← FTS5 + embeddings
   graph.sqlite      ← Knowledge graph (wikilinks + frontmatter)
   traces/           ← Local trace JSON records
@@ -285,13 +288,15 @@ Full design details: [Architecture Overview](docs/ARCHITECTURE.md) · [Workflows
 
 ## Quality Gate
 
+Use a disposable checkout with isolated data and the required evaluation inputs. The gate rebuilds indexes. Keep it away from live stores and concurrent builds.
+
 ```bash
 bash scripts/check.sh
 ```
 
 Runs gates 0 to 25: the Boundary egress gate, the public-repo guard, the test suite, the extraction gauntlet, the wiki audit, the retrieval evaluation, graph tests, the MCP smoke test, the evidence, report and publication pipeline, and the review workbench. `scripts/check.sh` is the authoritative list.
 
-**Current:** 4,109 tests in the suite (collected 17 Nov 2026). The result of each full run on `main` is recorded in the [changelog](CHANGELOG.md). See [Testing Guide](docs/TESTING.md).
+See the [testing guide](docs/TESTING.md) and [dated run results](CHANGELOG.md) for coverage, skips and evaluation limits.
 
 ---
 
@@ -346,4 +351,4 @@ Runs gates 0 to 25: the Boundary egress gate, the public-repo guard, the test su
 
 See [AGENTS.md](AGENTS.md) for the invariants all contributors (human and AI) must follow — particularly around `raw/` immutability, citation integrity, and public repo safety.
 
-Run `bash scripts/check.sh` before submitting any changes.
+Follow the [testing guide](docs/TESTING.md) before submitting changes. Record any unavailable gates.

@@ -11,4 +11,4 @@ Instead of putting all your notes into a single massive graph, you can keep proj
 - `zurvan project federation doctor`: Check all registered projects for missing indexes or corruption.
 
 ## Safety First
-Federation commands are strictly **read-only**. They do not copy files between projects, they do not mutate data, and they respect the local registry path isolation.
+Search and context requests read the selected projects. Review their combined output as private. Index maintenance and exports are separate operations that can write files.

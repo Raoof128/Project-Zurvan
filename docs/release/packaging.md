@@ -1,13 +1,5 @@
-# Zurvan Packaging Guide
+# Moving a Zurvan installation
 
-Zurvan is designed to be easily portable between environments without complex setup.
+Treat the public checkout and the private store separately. Reinstall dependencies in the target environment. Preserve approved sources, the wiki, registry and claim databases, and required private configuration using a consistent backup taken with writers stopped. Include any separately managed stores. Keep backups private.
 
-## Philosophy
-
-Zurvan avoids large external databases (like Postgres, Redis, or dedicated vector DBs). Instead, all data is stored either as raw Markdown (`wiki/`, `docs/`) or local SQLite databases (`data/`).
-
-This means packaging and moving Zurvan is as simple as copying files.
-
-## Dist Directory
-
-The `dist/` directory holds all artifacts for backup or release. Snapshots and safety backups are created here automatically.
+The [legacy snapshot](snapshots.md) covers only part of that state. Check recovery in a separate location before switching clients. Verify ledger history, refresh the derived indexes with the intended model and check a known result in the target client. Update absolute paths and any worker registration after a move. Retain the original until recovery is verified.

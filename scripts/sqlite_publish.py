@@ -17,11 +17,16 @@ Knows nothing about which stores exist. `rebuild_search_index` and
 `graph_build` are its callers.
 """
 
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
+
 import fcntl
 import glob
 import os
 import sqlite3
 import stat
+from pathlib import Path
+from time import perf_counter
 
 BUILD_SUFFIX = ".building-"
 SIDECARS = ("-journal", "-wal", "-shm")
@@ -41,6 +46,54 @@ def build_path_for(canonical) -> str:
     return f"{canonical}{BUILD_SUFFIX}{os.getpid()}"
 
 
+@contextmanager
+def writer(canonical, kind: str, snapshot=None) -> Iterator[None]:
+    """Serialize builders from before their sweep through publication and cleanup.
+
+    A PID-named candidate alone neither serializes the initial check nor
+    separates threads. Keep the lock inode stable across database renames
+    and process exits. Unlinking it on exit would split competing writers.
+    """
+    path = Path(canonical)
+    lock = path.with_name(f".{path.name}.writer.lock")
+    fd = os.open(lock, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+            raise PublicationError("expected a private regular writer lock")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            candidates = glob.glob(f"{glob.escape(str(path))}{BUILD_SUFFIX}*")
+            pids = {p.rsplit(BUILD_SUFFIX, 1)[1].split("-", 1)[0] for p in candidates}
+            owners = ", ".join(sorted(p for p in pids if p.isdecimal())) or "unknown"
+            raise RuntimeError(f"another {kind} build is already running (pid {owners})") from error
+        if any(os.path.lexists(str(path) + suffix) for suffix in SIDECARS):
+            raise PublicationError(f"{kind} index has a sidecar")
+        if path.is_symlink():
+            raise PublicationError(f"refusing symlinked {kind} index")
+        if snapshot is not None and path.exists():
+            _check_revision(path, kind, snapshot.stamp())
+        yield
+    finally:
+        os.close(fd)
+
+
+def _check_revision(path: Path, kind: str, stamp: dict) -> None:
+    """An older capture can arrive after a newer writer has already exited."""
+    table = {"search": "index_meta", "graph": "graph_meta"}[kind]
+    with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)) as conn:
+        if not conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone():
+            return
+        prior = conn.execute(
+            f"SELECT value FROM {table} WHERE key='built_from_revision'"
+        ).fetchone()
+        if prior and int(prior[0]) > int(stamp["built_from_revision"]):
+            raise PublicationError(f"a newer {kind} revision is already published")
+
+
 def sweep_abandoned_builds(canonical) -> set:
     """Delete build files left by builds that were killed outright.
 
@@ -50,7 +103,7 @@ def sweep_abandoned_builds(canonical) -> set:
     `rebuild_search_index` on 2026-09-28 so the graph shares it.
     """
     live_builders: set = set()
-    for path in glob.glob(f"{canonical}{BUILD_SUFFIX}*"):
+    for path in glob.glob(f"{glob.escape(str(canonical))}{BUILD_SUFFIX}*"):
         # SQLite's own sidecars are named `<db>-journal` / `-wal` / `-shm`, so
         # the pid is the LEADING integer of the suffix, not the whole of it.
         # Parsing the whole suffix made a live rebuild's journal look ownerless
@@ -100,7 +153,7 @@ def assert_publishable(build_path, integrity=True) -> None:
     # `DatabaseError: database disk image is malformed` rather than return
     # rows, so every sqlite3 error here is a refusal to publish.
     try:
-        conn = sqlite3.connect(f"file:{build_path}?mode=ro", uri=True)
+        conn = sqlite3.connect(Path(build_path).absolute().as_uri() + "?mode=ro", uri=True)
         try:
             mode = str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower()
             result = (conn.execute("PRAGMA integrity_check").fetchall()
@@ -145,7 +198,8 @@ def _fsync_dir(path) -> None:
         os.close(fd)
 
 
-def publish(build_path, canonical, integrity=True) -> None:
+def publish(build_path, canonical, integrity=True, *, timings: dict | None = None,
+            before_replace: Callable[[], None] | None = None) -> None:
     """Validate, make durable, make read-only, swap in, make the swap durable.
 
     Leaves `build_path` for the caller to discard on failure; the caller owns
@@ -157,11 +211,18 @@ def publish(build_path, canonical, integrity=True) -> None:
         raise PublicationError(
             "a build must be a sibling of the canonical file: os.replace is "
             "atomic only within one directory")
+    start = perf_counter()
     assert_publishable(build_path, integrity=integrity)
+    validated = perf_counter()
     _fsync_file(build_path)
     _chmod(build_path, PUBLISHED_MODE)
+    if before_replace is not None:
+        before_replace()
     _replace(build_path, canonical)
     _fsync_dir(canonical_dir)
+    if timings is not None:
+        timings["validation"] = validated - start
+        timings["publication"] = perf_counter() - validated
 
 
 def assert_published_immutable(canonical) -> None:

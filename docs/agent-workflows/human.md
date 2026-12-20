@@ -6,7 +6,7 @@ You can use Zurvan's orchestration tools even if you aren't an AI agent! It acts
 ```bash
 zurvan session start --topic "Refactoring the database"
 ```
-This gives you a blank Markdown file in `wiki/sessions/`. Open it in Obsidian and use it as your daily scratchpad.
+This creates a session page in `wiki/sessions/`. Open it in Obsidian and use it as your daily scratchpad.
 
 ## 2. Get Context
 ```bash

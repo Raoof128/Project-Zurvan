@@ -12,9 +12,11 @@ Ensure the subprocess environment includes:
 - `ZURVAN_MCP_READONLY=1` (or `0` if you want the agent to write memory)
 - `ZURVAN_MCP_ALLOW_RAW_READ=0`
 
+Use the absolute interpreter and model settings from the [generated configuration](codex.md). Check `zurvan_status` and the live tool schemas before relying on results. The [API inventory](../API.md#exposed-mcp-tools) includes the claim history and correction tools.
+
 ## Capabilities
 - **Search**: `zurvan_search` for keyword/semantic queries.
-- **Context Expansion**: `zurvan_context` (with `--hybrid` and `--graph`) returns a highly dense Markdown bundle specifically optimized for LLM context windows.
-- **Writing**: `zurvan_remember`, `zurvan_claim_add`, etc., allows agents to incrementally build the project wiki without needing to run git commits or edit files manually.
+- **Context Expansion**: `zurvan_context` (with boolean `hybrid` and `graph` arguments) returns a highly dense Markdown bundle specifically optimized for LLM context windows.
+- **Writing**: `zurvan_remember`, `zurvan_claim_add`, etc., require explicit write permission and let agents update the project wiki without needing to run git commits or edit files manually.
 
 For an end-to-end example of programmatic tool calling against this server, review `scripts/e2e_mcp_smoke.py`.

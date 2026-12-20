@@ -22,6 +22,10 @@ raw/
 data/*.sqlite
 # Z2 claim-ledger write lock (fcntl), never content
 data/claims.lock
+# Local automatic refresh state and advisory locks
+data/.refresh.json
+data/.refresh.lock
+data/.watch.lock
 data/*.db
 # Derived float32 vector sidecar for the search index (see scripts/vector_cache.py)
 data/*.vectors.npy

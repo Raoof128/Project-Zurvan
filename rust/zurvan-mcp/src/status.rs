@@ -4,10 +4,11 @@
 use crate::config::{readonly, Config};
 use crate::corpus::scan_markdown_files;
 use crate::search::Served;
-use crate::store::{generation, ledger, MetaCache};
+use crate::store::{generation, ledger, IndexMeta, MetaCache};
 use crate::text::thousands;
 use chrono::{DateTime, Local, NaiveDateTime, Utc};
 use rayon::prelude::*;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How long a freshness verdict is reused (pre-flight ruling: a full corpus
@@ -98,6 +99,12 @@ fn opt<T: ToString>(v: Option<T>) -> String {
 /// `tool_zurvan_status`, line for line, then the Rust server's own lines
 /// (prefixes the parity harness strips).
 pub fn status_text(cfg: &Config, cache: &MetaCache) -> String {
+    status_with_index(cfg, cache).0
+}
+
+/// Keep the exact metadata used for the displayed counts and revision. A
+/// second lookup for cache readiness could observe a different publication.
+pub(crate) fn status_with_index(cfg: &Config, cache: &MetaCache) -> (String, Option<Arc<IndexMeta>>) {
     let mut lines = vec![format!("Search index: {}", staleness_text(&freshness(cfg, cache)))];
     let index = cache.index(cfg);
     match &index {
@@ -144,7 +151,7 @@ pub fn status_text(cfg: &Config, cache: &MetaCache) -> String {
         Some((rev, state)) => format!("Ledger: rev {rev} {state}"),
         None => "Ledger: unavailable".into(),
     });
-    lines.join("\n")
+    (lines.join("\n"), index.ok())
 }
 
 /// The §7.8 stamp: which knowledge a result answered from. Empty when

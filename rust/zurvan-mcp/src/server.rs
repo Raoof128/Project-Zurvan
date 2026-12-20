@@ -189,12 +189,14 @@ impl ZurvanServer {
         }
         match name {
             "zurvan_read_page" => ToolOutput::Text(pages::read_page(&self.cfg, &s("path"), i("offset"), i("limit"))),
-            "zurvan_status" => ToolOutput::Text(format!(
-                "{}\n{}\n{}",
-                status::status_text(&self.cfg, &self.meta),
-                self.search.model_status(),
-                self.search.cache_status()
-            )),
+            "zurvan_status" => {
+                let (summary, index) = status::status_with_index(&self.cfg, &self.meta);
+                ToolOutput::Text(format!(
+                    "{summary}\n{}\n{}",
+                    self.search.model_status(),
+                    self.search.cache_status_for(index.as_deref())
+                ))
+            }
             "zurvan_context" => {
                 let topic = s("topic");
                 let hybrid = args.get("hybrid").and_then(Value::as_bool).unwrap_or(true);
@@ -333,7 +335,9 @@ impl ServerHandler for ZurvanServer {
             })
         });
         let me = self.clone();
+        let queue = search::stage("blocking_queue");
         let out = tokio::task::spawn_blocking(move || {
+            drop(queue);
             let report = |done: u64, total: u64| {
                 let _ = tx.send((done, total));
             };
@@ -431,6 +435,48 @@ mod tests {
             registry_db(&cfg.registry_db, rev, "CLEAN");
         }
         (dir, ZurvanServer::new(cfg))
+    }
+
+    #[test]
+    fn status_stays_bound_to_its_snapshot_when_a_new_map_loads() {
+        let (_dir, s) = orient_store(Some(1));
+        s.search.hybrid("seed", 1).unwrap();
+        let (_, displayed) = status::status_with_index(&s.cfg, &s.meta);
+        let mut wrong_count = displayed.as_deref().unwrap().clone();
+        wrong_count.embeddings += 1;
+        assert!(!s.search.cache_status_for(Some(&wrong_count)).contains("cache: ready"));
+
+        let next = s.cfg.root.join("next.sqlite");
+        std::fs::copy(&s.cfg.search_db, &next).unwrap();
+        std::fs::rename(&next, &s.cfg.search_db).unwrap();
+        s.search.hybrid("seed", 1).unwrap();
+        assert!(s.search.cache_status().contains("cache: ready"));
+        assert!(!s.search.cache_status_for(displayed.as_deref()).contains("cache: ready"));
+    }
+
+    #[test]
+    fn status_only_reports_a_cache_ready_for_the_displayed_generation() {
+        let (_dir, s) = orient_store(Some(1));
+        let status = || match s.dispatch("zurvan_status", &Map::new()) {
+            ToolOutput::Text(text) => text,
+            _ => panic!("expected a status text"),
+        };
+        assert!(status().contains("Vector cache: not loaded"));
+        s.search.hybrid("seed", 1).unwrap();
+        assert!(status().contains("Vector cache: ready (1 rows)"));
+        let builds = s.search.loader.builds();
+
+        // Replacement keeps the same row count and revision. Only its generation changes.
+        let next = s.cfg.root.join("next.sqlite");
+        std::fs::copy(&s.cfg.search_db, &next).unwrap();
+        std::fs::rename(&next, &s.cfg.search_db).unwrap();
+        let after = status();
+        assert!(after.contains("Vector cache: not loaded"), "{after}");
+        assert_eq!(s.search.loader.builds(), builds, "status must not prepare vectors");
+        s.search.hybrid("seed", 1).unwrap();
+        assert!(status().contains("Vector cache: ready (1 rows)"));
+        std::fs::remove_file(&s.cfg.search_db).unwrap();
+        assert!(!status().contains("Vector cache: ready"));
     }
 
     /// F6 (plan Task 7): the pages orient appends are read from the LIVE files,

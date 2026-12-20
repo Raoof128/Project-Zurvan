@@ -1,34 +1,29 @@
-# Troubleshooting Guide
+# Troubleshooting
 
-### 1. `ModuleNotFoundError` when running scripts
-**Error**: `ModuleNotFoundError: No module named 'scripts'`
-**Fix**: Ensure you have set the python path to the project root.
+## Missing Python modules
+
+Activate the environment from [Setup](SETUP.md). Run the wrapper from the checkout and set `ZURVAN_PYTHON` to the interpreter with the dependencies. For module commands use `export PYTHONPATH="$PWD"` at the repository root.
+
+## Stale results or missing pages
+
 ```bash
-export PYTHONPATH=.
+scripts/zurvan knowledge status
+scripts/zurvan refresh status
+scripts/zurvan index health --deep
 ```
 
-### 2. Search Index / Graph Out of Sync
-**Error**: Searches are returning files that were deleted, or missing new files.
-**Fix**: Rebuild the ephemeral SQLite databases.
-```bash
-python scripts/cli.py index rebuild
-python scripts/cli.py graph rebuild
-```
+Confirm the store, search database and ledger baseline. Check both index revisions. A watcher can publish one before the other, or queue a second revision while busy. Wait for an active worker. If the ledger is healthy and no publisher is running, use `scripts/zurvan refresh once` and check again. Verify the page directly and via a known search.
 
-### 3. MCP Write Tools Returning "Blocked"
-**Error**: `Write access denied. Zurvan MCP server is running in read-only mode.`
-**Fix**: The MCP server prioritises safety. If you need your agent to write to the wiki, you must explicitly configure your client's environment variables to disable read-only mode:
-```bash
-export ZURVAN_MCP_READONLY=0
-```
+For suspect state or unexpected drift, inspect `scripts/zurvan knowledge doctor` before attempting repairs. Preserve the registry, claim ledger and source files. Avoid reinitializing an existing store.
 
-### 4. Hybrid Search Fails or Returns Poor Results
-**Error**: Semantic search is breaking or returning weird chunks.
-**Fix**: Verify your embedding provider in `.env`. If you don't have `sentence-transformers` installed, ensure it is set to mock.
-```bash
-export ZURVAN_EMBED_PROVIDER=mock
-```
+## Poor semantic results
 
-### 5. `check.sh` Fails on Retrieval Evaluation
-**Error**: `Search Evaluation Results: Top-3 accuracy: 33% ... FAILED`
-**Fix**: The quality gate requires a minimum retrieval accuracy (currently `0.6` MRR/Top-3) against the gold standard dataset (`eval/search_gold.jsonl`, which is retired, local-only and not in this repository; see `eval/datasets.json`). If you modified the chunking logic or deleted wiki files, you may need to update the gold dataset or restore the lost context.
+Check the provider and model recorded on the index. Install the matching dependencies and cache the weights for the client and builder. The canonical space uses `sentence_transformers` and `all-MiniLM-L6-v2` with 384 dimensions. Mock embeddings are for disposable fixtures. Changing a shell variable cannot repair an index built with the wrong provider.
+
+## Write access denied
+
+A [read-only MCP server](mcp/security.md) rejects writes by design. Verify authorization and the selected client configuration. Leave raw access disabled.
+
+## Retrieval evaluation fails
+
+Check instrument availability and the corpus revision. The old search gold file is retired and absent from public clones. Keep frozen records intact. Report missing inputs separately from failed assertions. See [testing](TESTING.md) and the [evaluation registry](../eval/datasets.json).

@@ -1,9 +1,5 @@
-# Publication Safety Model
+# Publication safety
 
-Before any file is written:
-1. Paths matching root folders (`/Users/`, `/home/`) are strictly blocked.
-2. Token-like string entropy is blocked to prevent accidental secret leakage.
-3. Raw file paths (`raw/`) are stripped or blocked.
-4. Emails are blocked unless `--allow-emails` is flagged.
+The exporter scans the rendered content for several absolute path patterns, email addresses, token-like assignments and raw directory references. These pattern checks can miss sensitive material. The CLI has no email exception flag. Keep the safety checks active and resolve findings at the source.
 
-Publications are always generated inside `~/.zurvan/publications/` protecting the active working repository from cross-contamination.
+Review all excerpts, metadata, identifiers, paths, archive members and project names for the intended audience. Keep outputs in a private directory and verify authorization before sharing. A successful validation alone cannot establish that the contents are safe to disclose.

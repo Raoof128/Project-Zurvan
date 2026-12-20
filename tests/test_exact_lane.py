@@ -145,8 +145,8 @@ def test_path_hits_respects_allow_list(tmp_path):
 def test_page_chunks_rejects_rows_of_another_page(idx, monkeypatch):
     from scripts import exact_lane
     other = page_chunks(idx, "wiki/notes/code.md", limit=5)
-    rowmap = exact_lane._page_rows(idx)
-    monkeypatch.setattr(exact_lane, "_page_rows", lambda p: {"wiki/notes/flag.md": rowmap["wiki/notes/code.md"]})
+    rowmap = exact_lane._PAGE_ROWS[exact_lane._identity(idx)]
+    monkeypatch.setattr(exact_lane, "_page_rows", lambda *_: {"wiki/notes/flag.md": rowmap["wiki/notes/code.md"]})
     assert other and page_chunks(idx, "wiki/notes/flag.md", limit=5) == []
 
 
@@ -181,14 +181,17 @@ def test_page_map_keeps_two_generations(idx, tmp_path, monkeypatch):
     assert len(calls) == 2
 
 
-def test_allow_list_is_checked_once_per_page_list_generation(view, monkeypatch):
+def test_only_matching_candidates_are_authorized_on_each_request(view, monkeypatch):
     from scripts import direct_resolver
     direct_resolver._CACHE.clear()
     calls = []
     real = direct_resolver.readable_target
     monkeypatch.setattr(direct_resolver, "readable_target", lambda p, **k: calls.append(p) or real(p, **k))
     path_hits(view, "x.md")
-    first = len(calls)
-    path_hits(view, "decisions/x")
+    assert set(calls) == {"docs/guide/x.md", "wiki/decisions/x.md"}
+    calls.clear()
     path_hits(view, "wiki/decisions/x.md")
-    assert first > 0 and len(calls) == first
+    assert calls == ["wiki/decisions/x.md"]
+    calls.clear()
+    path_hits(view, "missing.md")
+    assert not calls

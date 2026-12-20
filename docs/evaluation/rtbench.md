@@ -73,12 +73,13 @@ A holdout run (any split named `holdout*`) reports scores only, never an item, i
 
 ```bash
 zurvan bench rtbench generate --split dev
-zurvan bench rtbench run --adapter oracle|overwrite|append_only|zurvan|zurvan_abort_after_claim \
-                         --track S|N --split dev|holdout|dev2|holdout2 [--limit N]
+zurvan bench rtbench run --adapter oracle --track S --split dev
 zurvan bench rtbench report ~/.zurvan/reports/rtbench-<adapter>-<track>-<split>-<stamp>.json
 zurvan bench rtbench validity --split dev     # spec §6.5: oracle 1.000, both baselines <= 0.60, no errors
 zurvan bench rtbench validity --split dev2
 ```
+
+Use `zurvan bench rtbench run --help` for adapter and track choices. Substitute the actual report path returned by the run.
 
 A run refuses a split whose cases **or gold** file does not match its registered digest; the holdout runs only as
 a registered split, and never with `--limit` (differencing two limits would expose one case's results). A Zurvan run

@@ -14,7 +14,7 @@ import statistics
 import time
 from pathlib import Path
 
-from scripts.direct_resolver import _claim_map, _hash_map, allowed_page_list, page_list, view_for_snapshot
+from scripts.direct_resolver import _claim_map, _hash_map, allowed_page_list, view_for_snapshot
 from scripts.query_planner import plan_search
 from scripts.request_context import RequestContext
 
@@ -44,13 +44,13 @@ def _pct(values) -> dict:
 
 
 def _prewarm(view) -> None:
-    from scripts.exact_lane import _page_rows
+    from scripts.exact_lane import page_chunks
     _claim_map(view)
     _hash_map(view)
-    page_list(view)
-    allowed_page_list(view)
-    if Path(view.index_path).is_file():
-        _page_rows(view.index_path)
+    pages = allowed_page_list(view, limit=1)
+    if pages and Path(view.index_path).is_file():
+        # Exercise the same lookup as the planner, including its legacy fallback.
+        page_chunks(view.index_path, pages[0], 1)
 
 
 def _snapshot_identity(snap: Path) -> dict:

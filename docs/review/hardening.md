@@ -1,8 +1,5 @@
-# Review Workbench Hardening
+# Review checks
 
-Phase 16 adds rigorous safety checks to the Review Workbench:
+Run `zurvan review audit` and inspect the warnings. The audit checks common secret and absolute path patterns and compares evidence IDs with citations. It cannot assess whether a cited passage supports a claim. Read the original passage and check that it can be shared with the intended audience.
 
-1. **Secret Scanning**: Reports are automatically scanned for email addresses, access tokens, and API keys.
-2. **Absolute Path Blocking**: Audit will flag any exported content containing absolute paths (`/Users/`, `/home/`, `C:\`).
-3. **Citation Validation**: Checks ensure every single claim maps directly to a verified evidence piece in the local vault.
-4. **Local Index**: An isolated registry of reports and evidence packs is stored in `~/.zurvan/review-index.json`.
+The local review index summarizes packs and reports under the configured directory, normally `~/.zurvan/review-index.json`. Keep that file private.

@@ -131,6 +131,8 @@ async def start_session(readonly: bool = True, root: str | None = None):
 async def expect_tool(session: ClientSession, name: str, args: dict[str, Any]) -> str:
     result = await session.call_tool(name, args)
     text = result_text(result)
+    if getattr(result, "isError", False) or text.lstrip().startswith(("Error:", "Failed to ")):
+        raise AssertionError(f"{name} returned a tool error")
     if not text.strip():
         raise AssertionError(f"{name} returned empty output")
     print(f"✅ Tool OK: {name}")
@@ -148,24 +150,21 @@ async def expect_blocked_write(session: ClientSession) -> None:
                 "tags": ["mcp", "smoke", "readonly"],
             },
         )
-        text = result_text(result).lower()
-        if "readonly" not in text and "read-only" not in text and "blocked" not in text:
-            raise AssertionError(
-                "Write tool returned successfully but did not clearly say it was blocked."
-            )
-        print("✅ Read-only write blocked clearly")
     except Exception as exc:
         text = str(exc).lower()
-        if "readonly" not in text and "read-only" not in text and "blocked" not in text:
-            raise
-        print("✅ Read-only write blocked by exception")
+    else:
+        text = result_text(result).lower()
+    # Check outside the exception handler so a failed assertion cannot pass.
+    if "server is in read-only mode" not in text or "write operation blocked" not in text:
+        raise AssertionError("The write did not return a read-only refusal")
+    print("✅ Read-only write blocked clearly")
 
 
 async def expect_resource(session: ClientSession, uri: str) -> str:
     result = await session.read_resource(uri)
     text = result_text(result)
-    if not text.strip():
-        raise AssertionError(f"Resource returned empty output: {uri}")
+    if not text.strip() or text.lstrip().startswith(("Error:", "Error reading ")):
+        raise AssertionError(f"Resource missing or unreadable: {uri}")
     print(f"✅ Resource OK: {uri}")
     return text
 
@@ -173,12 +172,13 @@ async def expect_resource(session: ClientSession, uri: str) -> str:
 async def expect_resource_blocked(session: ClientSession, uri: str) -> None:
     try:
         result = await session.read_resource(uri)
+    except Exception as exc:
+        text = str(exc).lower()
+    else:
         text = result_text(result).lower()
-        if "blocked" not in text and "not allowed" not in text and "unsafe" not in text:
-            raise AssertionError(f"Unsafe resource was not blocked clearly: {uri}")
-        print(f"✅ Unsafe resource blocked clearly: {uri}")
-    except Exception:
-        print(f"✅ Unsafe resource blocked by exception: {uri}")
+    if "failed safety checks" not in text:
+        raise AssertionError(f"No explicit path safety refusal for {uri}")
+    print(f"✅ Unsafe resource blocked clearly: {uri}")
 
 
 async def expect_prompt(session: ClientSession, name: str) -> str:

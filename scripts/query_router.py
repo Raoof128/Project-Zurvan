@@ -53,7 +53,12 @@ def _is_hash(tok: str) -> bool:
 
 def _path_token(query: str) -> str | None:
     for tok in _TOKEN.findall(query):
-        tok = tok.strip(".")
+        # Stripping punctuation first turns ./wiki/a.md into /wiki/a.md,
+        # which can never equal the stored relative path.
+        if tok.startswith("./"):
+            tok = re.sub(r"^(?:\./)+", "", tok).rstrip(".")
+        else:
+            tok = tok.strip(".")
         if not tok:
             continue
         if _HAS_EXT.search(tok) and not tok.startswith("."):
@@ -80,30 +85,38 @@ def route(query: str, decision_exists=lambda slug: False) -> Route:
 
     claims = tuple(dict.fromkeys(_CLAIM.findall(q)))
     if claims:
-        fired.append("claim_id"); found["claim_id"] = claims
+        fired.append("claim_id")
+        found["claim_id"] = claims
     trace = _TRACE.search(q)
     if trace:
-        fired.append("trace_id"); found["trace_id"] = trace.group(0)
+        fired.append("trace_id")
+        found["trace_id"] = trace.group(0)
     hashes = tuple(dict.fromkeys(t.lower() for t in _HEX.findall(q) if _is_hash(t)))
     if hashes:
-        fired.append("hash"); found["hash"] = hashes
+        fired.append("hash")
+        found["hash"] = hashes
     path = _path_token(q)
     if path:
-        fired.append("path"); found["path"] = path
+        fired.append("path")
+        found["path"] = path
     quoted = _QUOTED.search(q)
     if quoted:
-        fired.append("quoted"); found["quoted"] = quoted.group(1) or quoted.group(2)
+        fired.append("quoted")
+        found["quoted"] = quoted.group(1) or quoted.group(2)
     err_lit = _first([_ERR_WORD, _ERR_CAPS], q)
     if err_lit or _ERR_OTHER.search(q):
-        fired.append("error_shape"); found["error_shape"] = err_lit
+        fired.append("error_shape")
+        found["error_shape"] = err_lit
     code = _first(_CODE_STRONG, q)
     if not code and len(q.split()) <= CASE_ONLY_MAX_WORDS:
         code = _first(_CODE_CASE, q)
     if code:
-        fired.append("code_shape"); found["code_shape"] = code
+        fired.append("code_shape")
+        found["code_shape"] = code
     stripped = q.strip()
     if _SLUG.match(stripped) and decision_exists(stripped):
-        fired.append("decision_slug"); found["decision_slug"] = stripped
+        fired.append("decision_slug")
+        found["decision_slug"] = stripped
     fired = tuple(fired)
 
     if "claim_id" in found:

@@ -5,7 +5,7 @@ Zurvan is built on a **local-first, markdown-centric** philosophy. It is designe
 ## Core Principles
 1. **Immutable Raw Sources**: Files placed in `raw/` are untrusted but immutable. They act as the single source of truth for citations.
 2. **Markdown as the Database**: The `wiki/` directory contains generated Markdown. This makes the vault human-readable, easily diffable in Git, and directly compatible with Obsidian.
-3. **Local SQLite Indices**: Search, graph relationships, and source registries are tracked in local SQLite files in `data/`. These can be safely deleted and rebuilt entirely from the Markdown wiki.
+3. **Local SQLite Indices**: Search, graph relationships, and source registries are tracked in local SQLite files in `data/`. Search and graph are derived. Preserve the registry and claim ledgers with the source files. Deleting them loses history.
 4. **No Internal LLM Loops**: Zurvan is a storage engine, not an agent. It provides APIs and CLI hooks for agents to call it.
 
 ## Directory Structure
@@ -16,15 +16,20 @@ Zurvan is built on a **local-first, markdown-centric** philosophy. It is designe
   - `wiki/concepts/`: Key definitions and concepts. Pages compound across sources via additive merge.
   - `wiki/entities/`: Named entities extracted from sources. Also compounded additively.
   - `wiki/decisions/`: Project decisions and rationales.
-  - `wiki/syntheses/`: Query-derived synthesis pages written via `--save` (e.g. `zurvan context --save`).
+  - `wiki/syntheses/`: Query-derived synthesis pages written via `--save` (e.g. `zurvan context --topic "architecture" --save`).
   - `wiki/index.md` & `wiki/log.md`: Aggregated indices. `log.md` uses grep-parseable `## [YYYY-MM-DD] kind | ...` format.
-- `data/`: Ephemeral SQLite caches and metadata.
-  - `registry.sqlite`: Tracks ingested raw files to avoid duplicates.
+- `data/`: Durable ledgers and replaceable indexes.
+  - `registry.sqlite`: Tracks ingestion and knowledge revisions.
+  - `claims.sqlite`: Claim identity, changes and history.
   - `search.sqlite`: FTS5 text search and semantic embedding index.
   - `graph.sqlite`: Local knowledge graph mapping edges (wikilinks, frontmatter).
   - `image_manifest.json`: Catalogue of all image files detected during ingestion (pending-visual status).
 - `scripts/`: The core logic. See `docs/workflows_and_plans.md` for python script details.
 - `eval/`: Retrieval evaluation harness.
+
+## Publication and freshness
+
+Managed edits advance the ledger. A refresh captures one input and publishes separate search and graph databases by atomic replacement. Readers can briefly see different revisions. Verify both against the current ledger. An incremental build updates a private copy and can fall back to a full build. Rust cache preparation and reader readiness are separate steps. See [refresh tests](TESTING.md#automatic-refresh-after-log-edits).
 
 ## Data Flow
 ### 1. Ingestion (`scripts/ingest.py`)
@@ -39,9 +44,9 @@ Reads `wiki/sources/` → queries LLM → validates schema → routes concept/en
 Canonical writer for concept and entity pages. Each new source adds a `## Evidence from <source_id>` section rather than overwriting. Migrates legacy `source_id:` frontmatter to the multi-source `sources:` list. All log writes go through the shared `append_log_event()` formatter.
 
 ### 4. Graph & Search Rebuild
-Scrapes the `wiki/` folder → reconstructs SQLite indexes based purely on Markdown frontmatter and wikilinks.
+Search chunks eligible wiki pages, documentation and selected root files for keyword and vector retrieval. The graph resolves links and frontmatter relationships. Claim visibility and the captured revision affect what readers see.
 
 ### 5. Agent Context Retrieval
-Agent queries via CLI or MCP → Zurvan performs Hybrid Search (FTS5 + Semantic) → Expands results via Graph Neighbours → Returns unified Markdown context bundle.
+Agents can use keyword or hybrid search and request graph expansion for context. The CLI also supports these output options.
 - `--save` flag files the synthesis as `wiki/syntheses/YYYY-MM-DD-<slug>.md`.
 - `--format table` renders results as a Markdown table; `--format marp` as a Marp slide deck. Both are stdout only; `--save` always writes canonical Markdown regardless of `--format`.

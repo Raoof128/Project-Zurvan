@@ -35,6 +35,6 @@ If you only want to see the knowledge base without the code:
 ## Recommended Settings
 Go to **Settings > Files & Links**:
 - **Use Wikilinks**: ✅ Enabled
-- **Automatically update internal links**: ✅ Enabled
+- **Automatically update internal links**: Disable for managed pages to avoid bulk rewrites outside the ledger.
 - **Default location for new notes**: `wiki/` (if using Option 1) or Vault folder (if using Option 2).
 - **New link format**: Relative path to file

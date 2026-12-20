@@ -4,9 +4,9 @@ When using Cursor's Composer or Chat:
 
 ## Getting Context
 In the chat, you can say:
-> `@zurvan agent preflight --topic "UI layout"`
+> Ask Zurvan for context about UI layout using `zurvan_context`.
 
-Cursor will use the MCP server to fetch the bundle, or you can run the CLI command in Cursor's terminal and reference the output.
+Verify the [MCP connection](../mcp/cursor.md) or run `zurvan agent preflight --topic "UI layout"` in the terminal.
 
 ## Recording Work
 After Cursor has generated and applied code across multiple files, you should record the session manually in the terminal:

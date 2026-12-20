@@ -18,16 +18,17 @@ use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const MAGIC: &[u8; 8] = b"ZVEC0001";
 const HEADER: usize = 128;
 const ID_BYTES: usize = 64;
 const BLOCK_ROWS: usize = 8192;
+const SCAN_ROWS: usize = 1024;
 /// Keyword's share of the fused score (hybrid_search.KEYWORD_WEIGHT).
 pub const KEYWORD_WEIGHT: f64 = 0.2;
 
@@ -104,6 +105,7 @@ pub fn build(cfg: &Config, conn: &Connection, key: &str, on_progress: &dyn Fn(u6
 
 /// The cache file itself, written to a temp name in `dir`, fsynced, renamed.
 fn build_in(dir: &Path, conn: &Connection, key: &str, on_progress: &dyn Fn(u64, u64)) -> Result<PathBuf, String> {
+    let _timing = crate::search::stage("vector_build");
     let total: i64 = conn.query_row("SELECT count(*) FROM embeddings", [], |r| r.get(0)).map_err(|e| e.to_string())?;
     let final_path = dir.join(cache_name(key));
     let tmp = dir.join(format!(
@@ -155,6 +157,9 @@ fn build_in(dir: &Path, conn: &Connection, key: &str, on_progress: &dyn Fn(u64, 
         header[8..12].copy_from_slice(&(dim as u32).to_le_bytes());
         header[16..24].copy_from_slice(&n.to_le_bytes());
         header[24..24 + key.len().min(64)].copy_from_slice(&key.as_bytes()[..key.len().min(64)]);
+        if let Some(identity) = crate::store::meta_value(conn, "index_meta", "embedding_identity") {
+            header[88..120].copy_from_slice(&Sha256::digest(identity.as_bytes()));
+        }
         w.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
         w.write_all(&header).map_err(|e| e.to_string())?;
         let file = w.into_inner().map_err(|e| e.to_string())?;
@@ -184,16 +189,23 @@ pub struct Ranked {
 
 pub struct VectorCache {
     mmap: Mmap,
+    // Hold a shared lock as long as any reader holds this generation.
+    _lease: std::fs::File,
     key: String,
     dim: usize,
     rows: usize,
-    norms: Vec<f32>,
+    norms: Vec<OnceLock<Box<[f32]>>>,
     by_rowid: Vec<(i64, u32)>,
 }
 
 impl VectorCache {
     pub fn open(path: &Path, key: &str, expected_rows: u64) -> Result<Self, String> {
-        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+            .map_err(|e| e.to_string())?;
+        file.try_lock_shared().map_err(|e| e.to_string())?;
         // SAFETY: the file is published by rename and never modified in place
         // (a rebuild writes a NEW file under a new key).
         let mmap = unsafe { Mmap::map(&file) }.map_err(|e| e.to_string())?;
@@ -209,12 +221,16 @@ impl VectorCache {
         if rows != expected_rows {
             return Err(format!("vector cache holds {rows} rows, index has {expected_rows}"));
         }
+        if rows > u32::MAX as u64 || (rows > 0 && dim == 0) {
+            return Err("invalid vector cache shape".into());
+        }
         let rows = rows as usize;
-        if mmap.len() != HEADER + rows * dim * 4 + rows * ID_BYTES + rows * 8 {
+        let expected = rows.checked_mul(dim * 4 + ID_BYTES + 8).and_then(|n| n.checked_add(HEADER));
+        if expected != Some(mmap.len()) {
             return Err("vector cache has the wrong length".into());
         }
-        let mut cache = VectorCache { mmap, key: key.to_string(), dim, rows, norms: Vec::new(), by_rowid: Vec::new() };
-        cache.norms = (0..rows).into_par_iter().map(|r| cache.vector(r as u32).iter().map(|x| x * x).sum::<f32>().sqrt()).collect();
+        let norms = (0..rows.div_ceil(SCAN_ROWS)).map(|_| OnceLock::new()).collect();
+        let mut cache = VectorCache { mmap, _lease: file, key: key.to_string(), dim, rows, norms, by_rowid: Vec::new() };
         let base = HEADER + rows * dim * 4 + rows * ID_BYTES;
         let mut by_rowid: Vec<(i64, u32)> = (0..rows)
             .map(|r| (i64::from_le_bytes(cache.mmap[base + r * 8..base + r * 8 + 8].try_into().unwrap()), r as u32))
@@ -222,6 +238,28 @@ impl VectorCache {
             .collect();
         by_rowid.sort_unstable();
         cache.by_rowid = by_rowid;
+        Ok(cache)
+    }
+
+    fn open_for(path: &Path, key: &str, meta: &IndexMeta) -> Result<Self, String> {
+        let cache = Self::open(path, key, meta.embeddings as u64)?;
+        // ZVEC0001 reserved bytes 88..120 now bind the full stamp, including
+        // pooling and normalization. Legacy unstamped fixtures use zeros.
+        if let Some(identity) = &meta.embedding_identity {
+            let expected = Sha256::digest(identity.as_bytes());
+            if cache.mmap[88..120] != expected[..] {
+                return Err("cache embedding identity mismatch".into());
+            }
+            let fields: serde_json::Value = serde_json::from_str(identity).map_err(|e| e.to_string())?;
+            if fields["dimension"].as_u64() != Some(cache.dim as u64)
+                || fields["provider"].as_str() != meta.provider.as_deref()
+                || fields["model"].as_str() != meta.model.as_deref()
+            {
+                return Err("cache embedding space mismatch".into());
+            }
+        } else if cache.mmap[88..120] != [0; 32] {
+            return Err("unexpected cache embedding identity".into());
+        }
         Ok(cache)
     }
 
@@ -251,6 +289,15 @@ impl VectorCache {
     }
 
     pub fn row_for_rowid(&self, rowid: i64) -> Option<u32> {
+        // Full builds usually have contiguous 1-based rowids. Incremental
+        // deletes can leave holes, so verify the key before taking this path.
+        if rowid > 0 {
+            if let Some(&(id, row)) = self.by_rowid.get((rowid - 1) as usize) {
+                if id == rowid {
+                    return Some(row);
+                }
+            }
+        }
         self.by_rowid.binary_search_by_key(&rowid, |(r, _)| *r).ok().map(|i| self.by_rowid[i].1)
     }
 
@@ -276,25 +323,128 @@ impl VectorCache {
     /// f32 distance `1 - dot/(|q|·|r|)`, then similarity `1 - d` in f64 — and
     /// a NaN similarity maps to semantic 0, as Python's `max(0.0, nan)` does.
     pub fn top_k(&self, q: &[f32], keyword: &HashMap<u32, f64>, k: usize) -> Vec<Ranked> {
-        if k == 0 || self.rows == 0 || q.len() != self.dim {
+        if k == 0 {
+            return Vec::new();
+        }
+        self.rank(&self.semantic_scores(q), k, |row| keyword.get(&(row as u32)).copied().unwrap_or(0.0))
+    }
+
+    pub(crate) fn semantic_scores(&self, q: &[f32]) -> Vec<f64> {
+        if self.rows == 0 || q.len() != self.dim {
             return Vec::new();
         }
         let qn = q.iter().map(|x| x * x).sum::<f32>().sqrt();
-        let blocks: Vec<Vec<Ranked>> = (0..self.rows.div_ceil(BLOCK_ROWS))
-            .into_par_iter()
-            .map(|b| {
-                let mut best: Vec<Ranked> = Vec::with_capacity(k + 1);
-                let end = ((b + 1) * BLOCK_ROWS).min(self.rows);
-                for row in (b * BLOCK_ROWS)..end {
-                    let v = self.vector(row as u32);
-                    let mut dot = 0f32;
-                    for (a, c) in v.iter().zip(q) {
-                        dot += a * c;
+        let mut scores = vec![0.0; self.rows];
+        scores.par_chunks_mut(SCAN_ROWS).enumerate().for_each(|(b, block)| {
+            let base = b * SCAN_ROWS;
+            // Exactly one caller initializes each block. Its scores are private
+            // to this request. Other queries reuse only the vector lengths.
+            let mut filled = false;
+            let norms = self.norms[b].get_or_init(|| {
+                let mut norms = vec![0.0; block.len()];
+                self.score_block(base, q, qn, block, &[], Some(&mut norms));
+                filled = true;
+                norms.into_boxed_slice()
+            });
+            if !filled {
+                self.score_block(base, q, qn, block, norms, None);
+            }
+        });
+        scores
+    }
+
+    // A newly published file may still be cold. On macOS use a bounded
+    // positional read on the leased inode to avoid a fault per mapped page.
+    // A short read never supplies partially initialized scores.
+    fn first_block(&self, base: usize, rows: usize) -> Option<Vec<f32>> {
+        if !cfg!(target_os = "macos") || self.dim != 384 || self.rows < SCAN_ROWS {
+            return None;
+        }
+        let mut values = vec![0.0f32; rows * self.dim];
+        // SAFETY: the owned initialized slice is exclusively borrowed for
+        // this read. Every bit pattern represents a valid f32 on this LE host.
+        let bytes = unsafe {
+            std::slice::from_raw_parts_mut(values.as_mut_ptr().cast::<u8>(), values.len() * 4)
+        };
+        let offset = HEADER + base * self.dim * 4;
+        self._lease.read_exact_at(bytes, offset as u64).ok()?;
+        Some(values)
+    }
+
+    fn score_block(
+        &self, base: usize, q: &[f32], qn: f32, block: &mut [f64],
+        stored: &[f32], mut init: Option<&mut [f32]>,
+    ) {
+        let buffered = init.as_ref().and_then(|_| self.first_block(base, block.len()));
+        let vector = |index: usize| match &buffered {
+            Some(values) => &values[index * self.dim..(index + 1) * self.dim],
+            None => self.vector((base + index) as u32),
+        };
+        let similarity = |norm: f32, dot: f32| {
+            let distance = 1.0f32 - dot / (qn * norm);
+            let sim = 1.0f64 - distance as f64;
+            if sim.is_nan() { 0.0 } else { ((sim + 1.0) / 2.0).max(0.0) }
+        };
+        let mut start = 0;
+        if let Ok(query) = <&[f32; 384]>::try_from(q) {
+            for group in block.chunks_exact_mut(4) {
+                let rows: [&[f32; 384]; 4] = std::array::from_fn(|lane| {
+                    vector(start + lane).try_into().expect("validated query dimension")
+                });
+                // Independent accumulators preserve the original f32 order
+                // for both the dot product and the squared length.
+                let mut dots = [0.0f32; 4];
+                let mut squares = [0.0f32; 4];
+                for (i, &x) in query.iter().enumerate() {
+                    for lane in 0..4 {
+                        let y = rows[lane][i];
+                        dots[lane] += y * x;
+                        if init.is_some() {
+                            squares[lane] += y * y;
+                        }
                     }
-                    let distance = 1.0f32 - dot / (qn * self.norms[row]);
-                    let similarity = 1.0f64 - distance as f64;
-                    let semantic = if similarity.is_nan() { 0.0 } else { ((similarity + 1.0) / 2.0).max(0.0) };
-                    let kw = *keyword.get(&(row as u32)).unwrap_or(&0.0);
+                }
+                for lane in 0..4 {
+                    let at = start + lane;
+                    let norm = match &mut init {
+                        Some(out) => {
+                            out[at] = squares[lane].sqrt();
+                            out[at]
+                        }
+                        None => stored[at],
+                    };
+                    group[lane] = similarity(norm, dots[lane]);
+                }
+                start += 4;
+            }
+        }
+        for (offset, score) in block.iter_mut().enumerate().skip(start) {
+            let row = vector(offset);
+            let dot = row.iter().zip(q).fold(0.0f32, |d, (a, b)| d + a * b);
+            let norm = match &mut init {
+                Some(out) => {
+                    out[offset] = row.iter().map(|x| x * x).sum::<f32>().sqrt();
+                    out[offset]
+                }
+                None => stored[offset],
+            };
+            *score = similarity(norm, dot);
+        }
+    }
+
+    pub(crate) fn rank(&self, scores: &[f64], k: usize, keyword: impl Fn(usize) -> f64 + Sync) -> Vec<Ranked> {
+        if k == 0 || scores.is_empty() {
+            return Vec::new();
+        }
+        let k = k.min(self.rows);
+        let blocks: Vec<Vec<Ranked>> = scores
+            .par_chunks(BLOCK_ROWS)
+            .enumerate()
+            .map(|(b, block)| {
+                let mut best: Vec<Ranked> = Vec::with_capacity(k.min(block.len()) + 1);
+                for (offset, &semantic) in block.iter().enumerate() {
+                    let row = b * BLOCK_ROWS + offset;
+                    let kw = keyword(row);
                     let r = Ranked { score: KEYWORD_WEIGHT * kw + (1.0 - KEYWORD_WEIGHT) * semantic, row: row as u32, semantic, keyword: kw };
                     self.insert_bounded(&mut best, r, k);
                 }
@@ -306,6 +456,21 @@ impl VectorCache {
             self.insert_bounded(&mut best, r, k);
         }
         best
+    }
+}
+
+/// The Python publisher also holds shared locks from staging through
+/// rename. Never unlink a mapped or still-unpublished generation.
+pub(crate) fn remove_unleased(path: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(file) = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path) else { return };
+    if file.try_lock().is_err() {
+        return;
+    }
+    if let (Ok(held), Ok(named)) = (file.metadata(), std::fs::symlink_metadata(path)) {
+        if held.is_file() && held.dev() == named.dev() && held.ino() == named.ino() {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -326,7 +491,7 @@ pub fn prune(cache_dir: &Path, keep: usize) {
     }
     caches.sort_by_key(|c| std::cmp::Reverse(c.0));
     for (_, p) in caches.into_iter().skip(keep) {
-        let _ = std::fs::remove_file(p);
+        remove_unleased(&p);
     }
 }
 
@@ -359,20 +524,20 @@ impl Loader {
     /// promote). The builder holds `vectors-<key>.zvec.building`, created
     /// O_EXCL; everyone else waits for the finished file. A marker older than
     /// `MARKER_STALE`, or a wait longer than `BUILD_WAIT`, is taken over.
-    fn build_once(&self, cfg: &Config, conn: &Connection, key: &str, rows: u64, on_progress: &dyn Fn(u64, u64)) -> Result<PathBuf, String> {
+    fn build_once(&self, cfg: &Config, conn: &Connection, key: &str, meta: &IndexMeta, on_progress: &dyn Fn(u64, u64)) -> Result<PathBuf, String> {
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&cfg.cache_dir).map_err(|e| e.to_string())?;
         let marker = cfg.cache_dir.join(format!("{}.building", cache_name(key)));
         let done = cache_path(cfg, key);
         let waited_since = Instant::now();
         loop {
             // The other builder may have finished since the last look.
-            if VectorCache::open(&done, key, rows).is_ok() {
+            if VectorCache::open_for(&done, key, meta).is_ok() {
                 return Ok(done);
             }
             match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&marker) {
                 Ok(_) => {
                     // ...including between that look and taking the marker.
-                    if VectorCache::open(&done, key, rows).is_ok() {
+                    if VectorCache::open_for(&done, key, meta).is_ok() {
                         let _ = std::fs::remove_file(&marker);
                         return Ok(done);
                     }
@@ -415,8 +580,7 @@ impl Loader {
         if let Some(c) = self.current().filter(|c| c.key() == key) {
             return Ok(c);
         }
-        let rows = meta.embeddings as u64;
-        let cache = match VectorCache::open(&cache_path(cfg, &key), &key, rows) {
+        let cache = match VectorCache::open_for(&cache_path(cfg, &key), &key, meta) {
             Ok(c) => {
                 // A dir created loose before the 0700 fix is tightened here too
                 // (final review minor 5); best-effort, the file itself is 0600.
@@ -428,13 +592,13 @@ impl Loader {
                 .fallback
                 .as_ref()
                 .filter(|d| d.is_dir() && private_dir(d).is_ok())
-                .and_then(|d| VectorCache::open(&d.join(cache_name(&key)), &key, rows).ok())
+                .and_then(|d| VectorCache::open_for(&d.join(cache_name(&key)), &key, meta).ok())
             {
                 Some(c) => c,
                 None => {
                     // Built from exactly the generation the key names (I2).
                     let conn = crate::store::open_at(&cfg.search_db, meta.generation)?;
-                    let built = match self.build_once(cfg, &conn, &key, rows, on_progress) {
+                    let built = match self.build_once(cfg, &conn, &key, meta, on_progress) {
                         Ok(p) => p,
                         Err(e1) => {
                             let fix = format!(
@@ -462,7 +626,7 @@ impl Loader {
                             }
                         }
                     };
-                    VectorCache::open(&built, &key, rows)?
+                    VectorCache::open_for(&built, &key, meta)?
                 }
             },
         };
@@ -563,6 +727,95 @@ mod tests {
         assert!(VectorCache::open(&path, "some-other-key", 50).is_err());
         assert!(VectorCache::open(&path, &key, 51).is_err());
         assert!(VectorCache::open(&path, &key, 50).is_ok());
+    }
+
+    #[test]
+    fn semantic_scores_keep_scalar_bits_across_blocks_and_tails() {
+        for (n, dim) in [(BLOCK_ROWS + 7, DIM), (11, 17)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut vs = vectors(n, 43);
+            for v in &mut vs {
+                v.truncate(dim);
+            }
+            vs[2].fill(0.0);
+            let cfg = build_db(dir.path(), &vs, &ids(n), "7");
+            let (cache, _) = built(&cfg);
+            assert!(cache.semantic_scores(&[]).is_empty());
+            for query in [&vs[0], &vs[2]] {
+                let norm = |v: &[f32]| v.iter().map(|x| x * x).sum::<f32>().sqrt();
+                let scores = cache.semantic_scores(query);
+                assert_eq!(scores.len(), n);
+                for (row, v) in vs.iter().enumerate() {
+                    let mut dot = 0.0f32;
+                    for (a, b) in v.iter().zip(query) {
+                        dot += a * b;
+                    }
+                    let d = 1.0f32 - dot / (norm(query) * norm(v));
+                    let want = ((1.0f64 - f64::from(d) + 1.0) / 2.0).max(0.0);
+                    assert_eq!(scores[row].to_bits(), want.to_bits(), "row={row} dim={dim}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn simultaneous_first_queries_share_lengths_but_never_scores() {
+        let dir = tempfile::tempdir().unwrap();
+        let rows = 2 * SCAN_ROWS + 5;
+        let vs = vectors(rows, 711);
+        let cfg = build_db(dir.path(), &vs, &ids(rows), "13");
+        let (cache, _) = built(&cfg);
+        assert!(cache.semantic_scores(&[0.0]).is_empty());
+        assert!(cache.norms.iter().all(|slot| slot.get().is_none()));
+        let barrier = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for query in &vs[..4] {
+                let (barrier, cache, vs) = (&barrier, &cache, &vs);
+                scope.spawn(move || {
+                    barrier.wait();
+                    let scores = cache.semantic_scores(query);
+                    let repeat = cache.semantic_scores(query);
+                    assert_eq!(scores, repeat);
+                    for (index, v) in vs.iter().enumerate() {
+                        let dot = v.iter().zip(query).fold(0.0f32, |s, (a, b)| s + a * b);
+                        let norm = |x: &[f32]| x.iter().map(|a| a * a).sum::<f32>().sqrt();
+                        let d = 1.0f32 - dot / (norm(v) * norm(query));
+                        let expected = ((1.0f64 - f64::from(d) + 1.0) / 2.0).max(0.0);
+                        assert_eq!(scores[index].to_bits(), expected.to_bits());
+                    }
+                });
+            }
+        });
+        assert_eq!(cache.norms.len(), 3);
+        assert_eq!(cache.norms[2].get().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn first_scan_stays_on_the_leased_inode_after_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = SCAN_ROWS + 3;
+        let vs = vectors(n, 123);
+        let cfg = build_db(dir.path(), &vs, &ids(n), "15");
+        let (cache, key) = built(&cfg);
+        let path = cache_path(&cfg, &key);
+        let replacement = dir.path().join("replacement");
+        std::fs::write(&replacement, b"other").unwrap();
+        std::fs::rename(replacement, path).unwrap();
+        let first = cache.semantic_scores(&vs[1]);
+        assert_eq!(first, cache.semantic_scores(&vs[1]));
+        assert!(first[1] > 0.99999);
+        assert!(first[0] < 0.9);
+    }
+
+    #[test]
+    fn rowid_hint_never_assumes_contiguity() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = build_db(dir.path(), &vectors(4, 3), &ids(4), "7");
+        let (mut cache, _) = built(&cfg);
+        cache.by_rowid = vec![(0, 3), (1, 2), (3, 1), (80, 0)];
+        for (rid, expected) in [(i64::MIN, None), (0, Some(3)), (1, Some(2)), (2, None), (3, Some(1)), (80, Some(0)), (i64::MAX, None)] {
+            assert_eq!(cache.row_for_rowid(rid), expected);
+        }
     }
 
     #[test]

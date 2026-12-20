@@ -1,19 +1,19 @@
 # Claude Code Workflow
 
-When using Claude Code with Zurvan, follow this workflow for best results:
+Install the [shared skill](../SETUP.md#install-the-zurvan-skill) and check [MCP setup](../mcp/claude-code.md). Use `/zurvan` to request a status check. Confirm the selected store and authorization before writing.
 
 ## 1. Start a Session
 Tell Claude Code to start a session before you ask it to code:
 ```bash
 claude "Start a Zurvan session for 'Refactoring the Auth module'"
 ```
-Claude should use the MCP tool (if exposed) or run the CLI command:
+Session management uses the CLI from the Zurvan checkout.
 ```bash
 python scripts/cli.py session start --topic "Refactoring the Auth module"
 ```
 
 ## 2. Preflight Context
-Claude Code can pull context automatically using MCP, but you can force a preflight:
+Use `zurvan_context` through MCP or run a CLI preflight.
 ```bash
 python scripts/cli.py agent preflight --topic "Authentication"
 ```

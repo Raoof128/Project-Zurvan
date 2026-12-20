@@ -73,10 +73,15 @@ def is_canonical_index(db_path) -> bool:
         return False
 
 
-def inspect_index(db_path, deep: bool = False) -> dict:
+def inspect_index(db_path, deep: bool = False, *, map_candidate: bool = False) -> dict:
     """Raw facts about an index file. Raises sqlite3.Error if unreadable."""
-    conn = sqlite3.connect(f"file:{Path(db_path)}?mode=ro", uri=True)
+    conn = sqlite3.connect(Path(db_path).absolute().as_uri() + "?mode=ro", uri=True)
     try:
+        if map_candidate:
+            # Only the builder opts in, after closing its private database.
+            # No writer can truncate it during this read. SQLite clamps the
+            # limit or ignores the hint on builds without mapped I/O.
+            conn.execute("PRAGMA mmap_size=2147418112").close()
         stats: dict = {}
         stats["integrity"] = conn.execute("PRAGMA integrity_check").fetchone()[0]
         stats["chunks"] = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
@@ -119,6 +124,7 @@ def check_index_health(
     min_chunks: int = 1,
     min_sources: int = 0,
     deep: bool = False,
+    map_candidate: bool = False,
 ) -> HealthReport:
     """Judge an index. Unstated expectations default to canonical for the
     production path and to internal consistency alone for a throwaway."""
@@ -132,7 +138,7 @@ def check_index_health(
         expect_dimension = expect_dimension or CANONICAL_DIMENSION
 
     try:
-        stats = inspect_index(path, deep=deep)
+        stats = inspect_index(path, deep=deep, map_candidate=map_candidate)
     except sqlite3.Error as exc:
         return HealthReport(ok=False, problems=[f"index unreadable: {exc}"])
 

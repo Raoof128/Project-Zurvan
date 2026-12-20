@@ -1,6 +1,6 @@
 # Obsidian Graph View
 
-Zurvan's knowledge graph (built using `scripts/graph_build.py`) is compatible with Obsidian's native Graph View.
+Obsidian builds its own graph from vault links. Zurvan uses `scripts/graph_build.py` and also considers frontmatter. Vault boundaries and filters can change which nodes you see.
 
 ## Recommended Graph Settings
 

@@ -1,22 +1,12 @@
-# Snapshots
+# Partial archives
 
-You can capture a full, point-in-time state of the Zurvan knowledge graph using the `snapshot` command.
-
-## Create a Snapshot
 ```bash
 zurvan snapshot create
-```
-
-This will bundle `wiki/`, `docs/`, `eval/`, the core `.md` files, and the SQLite databases into a `tar.gz` archive in `dist/snapshots/`. It also generates a `manifest.json` with SHA-256 hashes for all included files.
-
-## Excluding Raw Data
-By default, the `raw/` directory is **excluded** from snapshots. This prevents accidental leakage of private, sensitive, or massive original documents. If you explicitly want to include it, use:
-```bash
-zurvan snapshot create --include-raw
-```
-
-## List Snapshots
-To see all available snapshots:
-```bash
 zurvan snapshot list
 ```
+
+The legacy script uses its checkout root and writes a timestamped archive and a separate `manifest_TIMESTAMP.json` to `dist/snapshots/`. It includes existing `wiki/`, `docs/`, `eval/`, README, AGENTS, CHANGELOG, search and graph databases. It walks these files in sequence, so concurrent edits can produce a mixed archive.
+
+**The archive omits the registry and claim ledgers.** Follow the [migration guidance](packaging.md) for recovery. Measurement snapshots have a different purpose and lifecycle.
+
+Raw inputs are excluded by default. The optional `--include-raw` adds sensitive originals that the [restore command](restore.md) refuses to extract. Even a default archive can contain source text, excerpts, indexes and private project names. Keep the archive and manifest private.

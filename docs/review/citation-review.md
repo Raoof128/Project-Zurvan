@@ -1,9 +1,3 @@
-# Citation Review Workflow
+# Citation review
 
-Before sharing a composed report, use the workbench to check citations:
-
-1. Open the report in the UI.
-2. Click **Check Citations**.
-3. Verify that every claim accurately reflects the excerpted evidence.
-4. Click **View Warnings** to ensure no sections were hallucinated without evidence.
-5. If everything looks good, use **Export MD** or **Export JSON**.
+Open the report in the local workbench and inspect its citations and warnings. Match each claim to an evidence ID, read the cited passage in context and check the source date. Resolve missing references, unsupported interpretations and conflicts before export. Inspect the rendered file using the [reviewer checklist](reviewer-checklist.md).

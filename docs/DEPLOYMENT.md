@@ -1,13 +1,7 @@
-# Deployment Guide
+# Local deployment
 
-Zurvan is built as a **local-first** CLI and MCP server. It is intentionally designed not to be deployed as a traditional web application or cloud service at this time.
+Zurvan clients launch an MCP subprocess and communicate over its stdin and stdout. Run the [Python reference server](API.md#2-mcp-server-scriptsmcp_serverpy) or a [verified Rust binary](mcp/rust-server.md) through the client's generated configuration. A detached process has no shared MCP listener. Keep stdio private. There is no supported network MCP endpoint.
 
-## Running Locally as a Daemon
-If you wish to keep the MCP server running perpetually in the background for a local client to connect to, you can use standard process managers like `pm2`, `systemd`, or `tmux`. However, because the server operates over `stdio`, it is usually spawned dynamically by the client (e.g., Claude Code, Cursor) and automatically killed when the client exits.
+The optional refresh worker runs separately. Choose a foreground watcher or a per-user macOS service for an initialized store. Check [worker setup and removal](TESTING.md#automatic-refresh-after-log-edits) before changing services. Do not run overlapping publishers.
 
-## Network Deployment & HTTP Transport (Future)
-Currently, Zurvan does **not** support HTTP transport for the MCP server. Exposing the server over a network without an authentication layer violates the strict security model (preventing arbitrary file reads and unauthorized memory modification).
-
-If you must expose it on an internal network:
-1. Wait for Phase 7 (HTTP Transport + Auth) to be completed.
-2. If doing it manually now, wrap the `stdio` streams in an authenticated reverse proxy, but do so at your own risk. Always enforce `ZURVAN_MCP_READONLY=1` in such scenarios.
+After an upgrade, confirm the client launches the intended executable. Check ledger, search and graph revisions and read a known page. Keep the last working configuration and binary until those checks pass. The [review workbench](review/running-local.md) is a separate local HTTP application. Keep it on loopback.

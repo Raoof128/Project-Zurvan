@@ -16,3 +16,6 @@ jinja2>=3.0.0
 # differently-built extension; `vec_storage.versions()` reports the pair and
 # `tests/test_vec_storage.py` asserts they match. Measured 2026-09-15: 0.1.6/0.1.6.
 sqlite-vec==0.1.6
+
+# Local change notifications for the optional background refresh worker.
+watchfiles>=1.1,<2

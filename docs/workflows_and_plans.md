@@ -1,27 +1,22 @@
 # Zurvan MVP Workflows and Plans
 
+This document records the original implementation phases. For current operation use [Setup](SETUP.md), [API](API.md), [Testing](TESTING.md) and the [status index](status/index.md). Dated metrics describe their original fixtures.
+
 ## 4. Retrieval Evaluation Workflow (Phase 4.5 & 4.6)
 
-Before relying on Zurvan's memory retrieval in automated contexts, we evaluate its accuracy against a known gold dataset.
-
-1. **Gold Dataset**: `eval/search_gold.jsonl` contains questions and expected paths.
-2. **Validation**: We run `zurvan eval validate-gold` to ensure all target files actually exist. Graph retrieval CANNOT begin until validation passes and baseline retrieval is > 0.
-3. **Execution**: 
-   ```bash
-   zurvan eval search --hybrid --min-top3 0.6
-   ```
-4. **Metrics Computed**: Top-1 Accuracy, Top-3 Accuracy, and Mean Reciprocal Rank (MRR).
-5. **Quality Gates**: Failing the minimum threshold yields an exit code of 1, effectively stopping CI or tests if search reliability degrades. This is a critical prerequisite before moving onto Graph Retrieval.
+The original search instrument is retired. Its cleartext is local-only. Historical runs measured top-1, top-3 and MRR. See the [evaluation registry](../eval/datasets.json) for scope and [evaluation notes](../eval/README.md) before running an evaluation. Do not edit frozen data to satisfy a threshold.
 
 ## Phase 9: Multi-Project Workspace Support
-Allows multiple Zurvan projects to be managed independently on the same machine without leaking private absolute paths into public Git repositories.
+
+Use a local registry to select an independent checkout. See [workspace setup](workspaces/multi-project-setup.md).
+
 **Key Scripts**:
 - `scripts/config.py`: Local `~/.zurvan` path resolution.
 - `scripts/project_registry.py`: Manage projects in `~/.zurvan/projects.json`.
 - `scripts/workspace.py`: Safety and sanity checks for project targets.
 
 ### Phase 10: Cross-Project Search + Federation ✅
-- Implemented `zurvan project search-all` and `context-all`.
+- Implemented `zurvan project search-all "topic"` and `context-all`.
 - Implemented safe read-only subprocess federation.
 - Completed cross-project context merging.
 
@@ -42,6 +37,10 @@ Allows multiple Zurvan projects to be managed independently on the same machine 
 - **Phase 18 ✅** — Living Wiki + Provider Expansion (Anthropic provider, cross-source merge, --save, log format contract, image skeleton, --format table/marp)
 - Detect "Project A says X, Project B says not-X" assumptions.
 
+## Phase 9: Multi-Project Workspace Support
+
+Use a local registry to select an independent checkout. See [workspace setup](workspaces/multi-project-setup.md).
+
 **Key Scripts**:
 - `scripts/federation.py`: Validates and filters healthy projects from the registry.
 - `scripts/cross_project_search.py`: Searches across registered projects securely.
@@ -59,7 +58,7 @@ Allows multiple Zurvan projects to be managed independently on the same machine 
 Zurvan builds a local SQLite-backed knowledge graph directly from Markdown files.
 
 1. **Trigger**: User runs `python scripts/cli.py graph rebuild`.
-2. **Node Rules**: Every Markdown file in `wiki/`, `docs/`, and root level docs (`README.md`, `AGENTS.md`) is a node. `raw/` and `data/` are strictly excluded.
+2. **Node Rules**: The graph considers eligible Markdown in `wiki/` and `docs/` plus README, AGENTS and CHANGELOG. It excludes raw inputs, data, hidden directories and derived traces, and accounts for claim visibility.
 3. **Edge Rules**:
    - Obsidian wikilinks: `[[example]]`
    - Explicit Markdown links.
@@ -126,7 +125,7 @@ Zurvan builds a local SQLite-backed knowledge graph directly from Markdown files
 
 ## Phase 3.6 Agent CLI Interface
 1. **Trigger**: Agent runs `python scripts/cli.py <command>`
-2. **Commands**: `remember`, `decision add`, `claim add`, `question add`, `search`, `context`, `audit`, `index rebuild`.
+2. **Commands**: `remember`, `decision add`, `claim add`, `question add`, `search`, `context`, `audit`, `refresh once`.
 3. **Safety**: `safe_write.py` intercepts path traversal attempts and refuses to write to `raw/`.
 4. **Verification**: `claim add` will read the source file to verify the `evidence` string exists before creating the claim.
 5. **Context**: `context` creates an LLM-friendly Markdown bundle of matched documents.
@@ -156,8 +155,9 @@ Zurvan builds a local SQLite-backed knowledge graph directly from Markdown files
 ## Phase 7.5 Obsidian Integration Pack
 1. **Trigger**: User opens the Zurvan root repository as an Obsidian vault.
 2. **Configuration**: The predefined `.obsidian/` configuration automatically filters out noisy directories (like `data/` and `scripts/`).
-3. **Template Usage**: User can utilize provided YAML-compatible templates in `wiki/templates/` for creating uniform Claims, Decisions, Concepts, etc.
-4. **Execution**: The local graph perfectly mirrors the Obsidian knowledge graph without complex plugin dependencies.
+3. The public templates directory contains a placeholder. Use managed commands for records.
+4. Obsidian and Zurvan build their own graphs. Vault filters and link resolution can differ.
+
 ## Phase 18: Living Wiki + Provider Expansion ✅
 
 ### 18a — LLM Provider Registry
@@ -166,7 +166,7 @@ Zurvan builds a local SQLite-backed knowledge graph directly from Markdown files
 ```bash
 # Use Anthropic (requires ANTHROPIC_API_KEY)
 export ZURVAN_LLM_PROVIDER=anthropic
-python scripts/extract.py --source wiki/sources/example.md.md
+python scripts/extract.py --source wiki/sources/example.md
 ```
 
 ### 18b — Compounding Wiki + --save
@@ -174,7 +174,7 @@ python scripts/extract.py --source wiki/sources/example.md.md
 2. `merge_extraction(data)` is called from `extract.py` instead of writing pages directly.
 3. Each call adds a `## Evidence from <source_id>` section — purely additive, idempotent.
 4. `wiki/log.md` entries now follow a grep-parseable format: `## [YYYY-MM-DD] kind | part1 | part2`.
-5. `zurvan context --save` and `zurvan search --save` file synthesis pages to `wiki/syntheses/`.
+5. `zurvan context --topic "architecture" --save` and `zurvan search "architecture" --save` file synthesis pages to `wiki/syntheses/`.
 
 ```bash
 # File a synthesis page after a context query
@@ -320,6 +320,6 @@ Zurvan now has an initial real-corpus provenance evaluation result.
 
 ## Phase 8 Release Packaging + Versioned Snapshots
 1. **Trigger**: User runs `zurvan snapshot create`.
-2. **Execution**: A snapshot `tar.gz` is securely generated in `dist/snapshots/`, automatically filtering out the `raw/` directory to prevent data leakage, unless `--include-raw` is passed.
-3. **Restore Mechanism**: When `zurvan snapshot restore <name> --force` is run, Zurvan takes an automatic safety backup of the current state, explicitly blocks any paths targeting `raw/`, and extracts the snapshot.
+2. **Execution**: A partial archive is generated in `dist/snapshots/`, automatically filtering out the `raw/` directory to prevent data leakage, unless `--include-raw` is passed.
+3. **Restore Mechanism**: See [restore limitations](release/restore.md). Archives omit both ledgers. Extraction can partially overwrite the selected checkout.
 4. **Health Checking**: Users can run `zurvan doctor` and `zurvan version` at any time to verify their local installation integrity and feature flags.

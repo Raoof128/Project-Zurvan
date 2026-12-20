@@ -70,6 +70,8 @@ pub struct IndexMeta {
     /// Rows in `embeddings` — what the vector cache must hold (can differ
     /// from `chunks` if a chunk has no vector).
     pub embeddings: i64,
+    #[serde(default)]
+    pub embedding_identity: Option<String>,
     pub provider: Option<String>,
     pub model: Option<String>,
     pub max_indexed_at: Option<String>,
@@ -86,7 +88,7 @@ pub struct GraphMeta {
     pub built_from_revision: Option<i64>,
 }
 
-fn meta_value(conn: &Connection, table: &str, key: &str) -> Option<String> {
+pub(crate) fn meta_value(conn: &Connection, table: &str, key: &str) -> Option<String> {
     conn.query_row(&format!("SELECT value FROM {table} WHERE key = ?"), [key], |r| r.get(0)).ok()
 }
 
@@ -114,6 +116,7 @@ fn compute_index(path: &Path, generation: Generation) -> Result<IndexMeta, Strin
         chunks,
         files,
         embeddings,
+        embedding_identity: meta_value(&conn, "index_meta", "embedding_identity"),
         provider,
         model,
         max_indexed_at,
@@ -296,7 +299,21 @@ fn persisted_path(dir: &Path, index: &Path, g: Generation) -> std::path::PathBuf
 fn read_persisted(dir: &Path, index: &Path, g: Generation) -> Option<IndexMeta> {
     let raw = std::fs::read(persisted_path(dir, index, g)).ok()?;
     let meta: IndexMeta = serde_json::from_slice(&raw).ok()?;
-    (meta.generation == g).then_some(meta)
+    if meta.generation != g {
+        return None;
+    }
+    // Compare the small stamp table on a pinned handle, without rescanning
+    // chunks. An older persisted entry may predate the identity field.
+    let conn = open_at(index, g).ok()?;
+    let stamp = |key| meta_value(&conn, "index_meta", key);
+    if meta.embedding_identity != stamp("embedding_identity")
+        || meta.built_at != stamp("built_at")
+        || meta.built_from_manifest != stamp("built_from_manifest")
+        || meta.built_from_revision != stamp("built_from_revision").and_then(|v| v.parse().ok())
+    {
+        return None;
+    }
+    Some(meta)
 }
 
 /// Best effort: 0600 in a 0700 dir, temp + rename; a store we cannot write
@@ -331,7 +348,7 @@ fn write_persisted(dir: &Path, index: &Path, meta: &IndexMeta) {
         .unwrap_or_default();
     old.sort_by_key(|o| std::cmp::Reverse(o.0));
     for (_, p) in old.into_iter().skip(4) {
-        let _ = std::fs::remove_file(p);
+        crate::vectors::remove_unleased(&p);
     }
 }
 

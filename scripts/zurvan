@@ -11,7 +11,8 @@ while [ -L "$SOURCE" ]; do
   SOURCE="$(readlink "$SOURCE")"
   [[ $SOURCE != /* ]] && SOURCE="$DIR/$SOURCE"
 done
-ZURVAN_ROOT="$(cd -P "$(dirname "$SOURCE")/.." >/dev/null 2>&1 && pwd)"
+# Preserve the caller's ZURVAN_ROOT, which selects the data store.
+ZURVAN_CODE_ROOT="$(cd -P "$(dirname "$SOURCE")/.." >/dev/null 2>&1 && pwd)"
 
 # Pick an interpreter that actually has Zurvan's deps. On some machines the bare
 # `python3` is a bleeding-edge or PEP 668 externally-managed interpreter (e.g.
@@ -28,4 +29,4 @@ if [ -z "$ZURVAN_PYBIN" ]; then
 fi
 [ -z "$ZURVAN_PYBIN" ] && ZURVAN_PYBIN=python3
 
-PYTHONPATH="$ZURVAN_ROOT${PYTHONPATH:+:$PYTHONPATH}" exec "$ZURVAN_PYBIN" "$ZURVAN_ROOT/scripts/cli.py" "$@"
+PYTHONPATH="$ZURVAN_CODE_ROOT${PYTHONPATH:+:$PYTHONPATH}" exec "$ZURVAN_PYBIN" "$ZURVAN_CODE_ROOT/scripts/cli.py" "$@"

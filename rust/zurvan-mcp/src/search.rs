@@ -5,7 +5,7 @@
 use crate::config::Config;
 use crate::corpus::{glob_md, rel};
 use crate::embed::{locate_model, mock, Embedder, Space};
-use crate::store::{open_at, MetaCache, GENERATION_CHANGED, GENERATION_RETRIES};
+use crate::store::{open_at, IndexMeta, MetaCache, GENERATION_CHANGED, GENERATION_RETRIES};
 use crate::text::{budget, read_universal, snippet, RESULT_CHAR_BUDGET};
 use crate::vectors::{Loader, VectorCache, KEYWORD_WEIGHT};
 use rayon::prelude::*;
@@ -13,6 +13,23 @@ use rusqlite::Connection;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
+
+/// Aggregate stage timing only. Never put queries, results, or paths on
+/// stderr. Each guard also reports early returns and failed attempts.
+pub(crate) struct Stage(&'static str, std::time::Instant);
+
+pub(crate) fn stage(name: &'static str) -> Option<Stage> {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    ENABLED.get_or_init(|| std::env::var("ZURVAN_MCP_PROFILE").as_deref() == Ok("1"))
+        .then(|| Stage(name, std::time::Instant::now()))
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr().lock(), "zurvan_profile {} {}us", self.0, self.1.elapsed().as_micros());
+    }
+}
 
 /// `hybrid_search.MIN_HYBRID_SCORE`; inclusion needs strictly more.
 pub const MIN_HYBRID_SCORE: f64 = 0.2;
@@ -81,7 +98,7 @@ pub fn fts_scores(conn: &Connection, cache: &VectorCache, query: &str) -> rusqli
     let Some(m) = fts_match(query) else { return Ok(HashMap::new()) };
     let mut st = conn.prepare_cached("SELECT rowid, bm25(chunks_fts) FROM chunks_fts WHERE chunks_fts MATCH ?")?;
     let rows: Vec<(i64, f64)> = st.query_map([m], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
-    Ok(normalise_bm25(rows, cache))
+    Ok(normalise_bm25(&[rows], cache).collect())
 }
 
 /// `"t1" OR "t2" ...` from the query's word runs, or None when it has none.
@@ -93,19 +110,16 @@ fn fts_match(query: &str) -> Option<String> {
 }
 
 /// Min-max over EVERY matched row (order-independent), keyed by cache row.
-fn normalise_bm25(rows: Vec<(i64, f64)>, cache: &VectorCache) -> HashMap<u32, f64> {
-    let mut out = HashMap::new();
-    if rows.is_empty() {
-        return out;
-    }
-    let (min, max) = rows.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, r| (a.0.min(r.1), a.1.max(r.1)));
-    for (rowid, score) in rows {
+fn normalise_bm25<'a>(
+    parts: &'a [Vec<(i64, f64)>],
+    cache: &'a VectorCache,
+) -> impl Iterator<Item = (u32, f64)> + 'a {
+    let rows = parts.iter().flatten();
+    let (min, max) = rows.clone().fold((f64::INFINITY, f64::NEG_INFINITY), |a, r| (a.0.min(r.1), a.1.max(r.1)));
+    rows.filter_map(move |&(rowid, score)| {
         let norm = if max == min { 1.0 } else { (max - score) / (max - min) };
-        if let Some(row) = cache.row_for_rowid(rowid) {
-            out.insert(row, norm);
-        }
-    }
-    out
+        cache.row_for_rowid(rowid).map(|row| (row, norm))
+    })
 }
 
 /// How many rowid ranges the hybrid FTS stage runs in parallel. Measured on
@@ -129,22 +143,28 @@ pub struct FtsPool {
     parts: Vec<(Mutex<Connection>, i64, i64)>,
 }
 
+// SQLite can seek to each endpoint for a single aggregate. Combining the
+// aggregates into one SELECT scans every chunk on every generation change.
+const ROWID_BOUNDS: &str = "SELECT (SELECT min(rowid) FROM chunks), (SELECT max(rowid) FROM chunks)";
+
 impl FtsPool {
     pub fn open(path: &Path, generation: crate::store::Generation, parts: usize) -> Result<FtsPool, String> {
         let parts = parts.max(1);
         let first = open_at(path, generation)?;
         first.execute_batch(FTS_MMAP).map_err(|e| e.to_string())?;
         let (lo, hi): (Option<i64>, Option<i64>) = first
-            .query_row("SELECT min(rowid), max(rowid) FROM chunks", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_row(ROWID_BOUNDS, [], |r| Ok((r.get(0)?, r.get(1)?)))
             .map_err(|e| e.to_string())?;
         // The outer bounds are open-ended, so every rowid lands in a range.
         let bounds: Vec<(i64, i64)> = match (lo, hi) {
             (Some(lo), Some(hi)) if parts > 1 && hi > lo => {
-                let span = (hi - lo + 1) as i128;
-                (0..parts as i128)
+                let lo = i128::from(lo);
+                let span = i128::from(hi) - lo + 1;
+                let count = (parts as i128).min(span);
+                (0..count)
                     .map(|i| {
-                        let a = if i == 0 { i64::MIN } else { lo + (span * i / parts as i128) as i64 };
-                        let b = if i == parts as i128 - 1 { i64::MAX } else { lo + (span * (i + 1) / parts as i128) as i64 - 1 };
+                        let a = if i == 0 { i64::MIN } else { (lo + span * i / count) as i64 };
+                        let b = if i == count - 1 { i64::MAX } else { (lo + span * (i + 1) / count - 1) as i64 };
                         (a, b)
                     })
                     .collect()
@@ -162,7 +182,25 @@ impl FtsPool {
 
     /// `fts_scores` for this generation, the ranges queried in parallel.
     pub fn scores(&self, cache: &VectorCache, query: &str) -> Result<HashMap<u32, f64>, String> {
-        let Some(m) = fts_match(query) else { return Ok(HashMap::new()) };
+        Ok(normalise_bm25(&self.matches(query)?, cache).collect())
+    }
+
+    // A full semantic scan probes every cache row. Use contiguous weights
+    // instead of building and probing a hash table for each search.
+    fn dense_scores(&self, cache: &VectorCache, query: &str) -> Result<Vec<f64>, String> {
+        let parts = self.matches(query)?;
+        if parts.iter().all(Vec::is_empty) {
+            return Ok(Vec::new());
+        }
+        let mut weights = vec![0.0; cache.rows()];
+        for (row, weight) in normalise_bm25(&parts, cache) {
+            weights[row as usize] = weight;
+        }
+        Ok(weights)
+    }
+
+    fn matches(&self, query: &str) -> Result<Vec<Vec<(i64, f64)>>, String> {
+        let Some(m) = fts_match(query) else { return Ok(Vec::new()) };
         let chunks: Vec<Vec<(i64, f64)>> = self
             .parts
             .par_iter()
@@ -176,7 +214,7 @@ impl FtsPool {
             })
             .collect::<rusqlite::Result<_>>()
             .map_err(|e| e.to_string())?;
-        Ok(normalise_bm25(chunks.into_iter().flatten().collect(), cache))
+        Ok(chunks)
     }
 
     /// The first connection, for hydrating the top hits (same generation).
@@ -354,6 +392,7 @@ impl SearchState {
             ModelSlot::Failed(at, why) if at.elapsed() < self.model_retry => return Err(why.clone()),
             _ => {}
         }
+        let _timing = stage("model_load");
         let loaded = (self.load_model)();
         *slot = match &loaded {
             Ok(e) => ModelSlot::Loaded(e.clone()),
@@ -379,9 +418,20 @@ impl SearchState {
     }
 
     pub fn cache_status(&self) -> String {
+        self.cache_status_for(self.meta.index(&self.cfg).ok().as_deref())
+    }
+
+    pub(crate) fn cache_status_for(&self, index: Option<&IndexMeta>) -> String {
+        let Some(meta) = index else {
+            return "Vector cache: unavailable (no readable search index)".into();
+        };
+        // Status must never trigger a load. Equal-sized replacements still
+        // need a different map, even if they share a ledger revision.
         match self.loader.current() {
-            Some(c) => format!("Vector cache: ready ({} rows)", crate::text::thousands(c.rows() as i64)),
-            None => "Vector cache: not loaded (built or opened on first hybrid search)".into(),
+            Some(c) if c.key() == crate::vectors::cache_key(meta) && c.rows() as i64 == meta.embeddings => {
+                format!("Vector cache: ready ({} rows)", crate::text::thousands(c.rows() as i64))
+            }
+            _ => "Vector cache: not loaded (built or opened on first hybrid search)".into(),
         }
     }
 
@@ -451,20 +501,41 @@ impl SearchState {
         if !self.cfg.search_db.exists() {
             return Err("unable to open database file".into());
         }
+        let timing = stage("metadata");
         let meta = self.meta.index(&self.cfg)?;
+        drop(timing);
         let space = Space::for_index(meta.provider.as_deref(), meta.model.as_deref());
+        let timing = stage("query_embedding");
         let qv = match self.query_vector(&space, query, on_progress) {
             Ok(v) => v,
             Err(why) => return Ok(Err(why)),
         };
+        drop(timing);
+        let timing = stage("vector_cache");
         let cache = match self.loader.get(&self.cfg, &meta, on_progress) {
             Ok(c) => c,
             Err(why) => return Ok(Err(format!("vector cache: {why}"))),
         };
         // Persistent, generation-pinned connections (opened with `open_at`):
         // the FTS stage runs over FTS_PARTS rowid ranges in parallel.
-        let pool = self.fts_pool(&meta)?;
-        let kw = pool.scores(&cache, query)?;
+        drop(timing);
+        let pool = {
+            let _timing = stage("fts_pool");
+            self.fts_pool(&meta)?
+        };
+        // Both inputs are pinned to this generation. Keep the scores local
+        // to this request so hidden-hit refills need only repeat selection.
+        let (kw, semantic) = rayon::join(
+            || {
+                let _timing = stage("fts");
+                pool.dense_scores(&cache, query)
+            },
+            || {
+                let _timing = stage("semantic");
+                cache.semantic_scores(&qv)
+            },
+        );
+        let kw = kw?;
         // IOU-Z2-6 / spec §7.5a: the index forgets a claim only when it is
         // rebuilt, so a hit on a claim page that is no longer current is
         // dropped here and the result refilled to `limit` from a deeper top-k.
@@ -472,11 +543,14 @@ impl SearchState {
         // frontmatter read per claim hit.
         let mut k = limit;
         let hits = loop {
-            let top = cache.top_k(&qv, &kw, k);
+            let timing = stage("scoring");
+            let top = cache.rank(&semantic, k, |row| kw.get(row).copied().unwrap_or(0.0));
+            drop(timing);
             #[cfg(test)]
             if let Some(barrier) = self.before_hydrate.lock().unwrap().take() {
                 barrier();
             }
+            let _timing = stage("hydrate_and_filter");
             let hits = if top.is_empty() { Ok(Vec::new()) } else { pool.with_conn(|conn| hydrate(conn, &cache, &top))? };
             let Ok(hits) = hits else { break hits };
             let hidden: Vec<bool> = hits.iter().map(|h| crate::claims::page_is_hidden(&self.cfg.root, &h.source_path)).collect();
@@ -885,6 +959,22 @@ mod tests {
         assert_eq!(attempts.load(Ordering::SeqCst), 2, "retried after the window");
     }
 
+    #[test]
+    fn rowid_endpoints_seek_even_with_gaps() {
+        use rusqlite::StatementStatus;
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE chunks (text TEXT)").unwrap();
+        let mut bounds = conn.prepare(ROWID_BOUNDS).unwrap();
+        let read = |r: &rusqlite::Row<'_>| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<i64>>(1)?));
+        assert_eq!(bounds.query_row([], read).unwrap(), (None, None));
+        conn.execute_batch(
+            "WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM ids WHERE n < 4096)
+             INSERT INTO chunks(rowid) SELECT 7 * n FROM ids",
+        ).unwrap();
+        assert_eq!(bounds.query_row([], read).unwrap(), (Some(7), Some(28672)));
+        assert_eq!(bounds.get_status(StatementStatus::FullscanStep), 0);
+    }
+
     /// The closure's hybrid p95 target (150 ms) was missed because one FTS5
     /// query scores ~170k rows. Partitioned by rowid over persistent mmap
     /// connections it runs in parallel; bm25's IDF and avgdl are table-wide
@@ -901,6 +991,11 @@ mod tests {
             for q in ["ledger revision boundary", "ledger ledger", "keyword weight in hybrid fusion", "sourdough", "!!! ???", "nothing matches zzzq"] {
                 let one = fts_scores(&conn, &cache, q).unwrap();
                 let split = pool.scores(&cache, q).unwrap();
+                let dense = pool.dense_scores(&cache, q).unwrap();
+                for row in 0..cache.rows() {
+                    let want = one.get(&(row as u32)).copied().unwrap_or(0.0);
+                    assert_eq!(want.to_bits(), dense.get(row).copied().unwrap_or(0.0).to_bits());
+                }
                 assert_eq!(one.len(), split.len(), "parts={parts} q={q}");
                 for (row, s) in &one {
                     assert_eq!(s.to_bits(), split[row].to_bits(), "parts={parts} q={q} row={row}");

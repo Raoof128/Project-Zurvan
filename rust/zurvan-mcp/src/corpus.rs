@@ -43,23 +43,34 @@ fn visit(dir: &Path, out: &mut Vec<MdEntry>, seen: &mut std::collections::HashSe
         return;
     }
     let Ok(rd) = std::fs::read_dir(dir) else { return };
-    let entries: Vec<(String, PathBuf, bool)> = rd
+    let entries: Vec<_> = rd
         .filter_map(Result::ok)
         .map(|e| {
-            let link = e.file_type().is_ok_and(|t| t.is_symlink());
-            (e.file_name().to_string_lossy().into_owned(), e.path(), link)
+            let name = e.file_name().to_string_lossy().into_owned();
+            (name, e.path(), e.file_type().ok())
         })
         .filter(|(name, _, _)| !name.starts_with('.'))
         .collect();
     // glob's "*.md" matches any entry name (files and directories alike),
     // case-sensitively (posix normcase is the identity).
-    for (name, path, link) in &entries {
+    for (name, path, kind) in &entries {
         if name.ends_with(".md") {
-            out.push(MdEntry { path: path.clone(), dir_canonical: canonical.clone(), name: name.clone(), is_symlink: *link });
+            out.push(MdEntry {
+                path: path.clone(),
+                dir_canonical: canonical.clone(),
+                name: name.clone(),
+                is_symlink: kind.is_some_and(|t| t.is_symlink()),
+            });
         }
     }
-    for (_, path, _) in &entries {
-        if path.is_dir() {
+    // Reuse the type from readdir. Only links and unknown types need a
+    // following stat, and visiting in a second pass preserves glob order.
+    for (_, path, kind) in &entries {
+        let directory = match kind {
+            Some(t) if !t.is_symlink() => t.is_dir(),
+            _ => path.is_dir(),
+        };
+        if directory {
             visit(path, out, seen);
         }
     }
@@ -101,6 +112,26 @@ pub fn scan_markdown_files(root: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn walk_keeps_leaf_links_and_follows_directory_links_after_files() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let wiki = dir.path().join("wiki");
+        let other = dir.path().join("other");
+        std::fs::create_dir(&wiki).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(other.join("nested.md"), "x").unwrap();
+        symlink(&other, wiki.join("linked")).unwrap();
+        symlink(other.join("nested.md"), wiki.join("leaf.md")).unwrap();
+        std::fs::write(wiki.join(".hidden.md"), "x").unwrap();
+        let entries = glob_md_entries(&wiki);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].path, wiki.join("leaf.md"));
+        assert!(entries[0].is_symlink);
+        assert_eq!(entries[1].path, wiki.join("linked/nested.md"));
+        assert!(!entries[1].is_symlink);
+    }
 
     #[test]
     fn glob_md_terminates_on_a_symlink_loop() {

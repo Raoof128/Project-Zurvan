@@ -1,8 +1,9 @@
-# Publication Export Formats
+# Publication export formats
 
-Zurvan supports the following local export formats via `zurvan publish export <id> --format <format>`:
+Use `zurvan publish export REPORT_ID --format markdown` with a validated report.
 
-- **markdown**: Clean, readable raw markdown files with citation mapping.
-- **json**: Machine-readable format containing the report, audit stats, and citations.
-- **html**: A dependency-free, printable web view using local CSS.
-- **pdf/docx**: (Planned) Gracefully falls back if local dependencies aren't met.
+- `markdown` renders supported sections and a citation appendix when available.
+- `json` includes the report, citation appendix and audit. Inspect all three before sharing.
+- `html` renders a printable local report.
+
+The parser accepts `pdf` and `docx`, but the exporter raises an unsupported-format error for both. Select an implemented format explicitly.

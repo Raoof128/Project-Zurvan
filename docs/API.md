@@ -57,42 +57,51 @@ python scripts/cli.py context --topic "vector search" --hybrid --format json
 python scripts/cli.py context --topic "vector search" --hybrid --max-per-source 3
 ```
 
+### Freshness
+
+Inspect `zurvan knowledge status` and `zurvan refresh status`. See [refresh](TESTING.md#automatic-refresh-after-log-edits) for publication and retries. For opt-in Python planning use `zurvan search "docs/API.md" --plan --json`. MCP accepts named tool arguments, with the schema advertised by each server.
+
 ### Writing Memory
+
+Use only authorized writes. Replace the project, source and evidence with verified values from the target store. A leading `--project` selects the workspace, while the decision flag below declares its subject.
+
 ```bash
 # Add a decision
-python scripts/cli.py decision add --title "Use SQLite" --reason "Simple and local" --status accepted --tags architecture
+python scripts/cli.py decision add --title "Use SQLite" --reason "Simple and local" --status accepted --tags architecture --project zurvan
 
 # Add a claim
-python scripts/cli.py claim add --text "SQLite is fast" --source "docs/architecture.md" --evidence "SQLite is fast" --confidence high
+python scripts/cli.py claim add --text "The registry tracks knowledge revisions." --source "docs/ARCHITECTURE.md" --evidence "Tracks ingestion and knowledge revisions." --confidence high
 ```
 
 ### Evidence, Reports & Publication
+
+Replace uppercase identifiers with the actual values from the preceding build or listing.
 ```bash
-# Build an evidence pack (stored in ~/.zurvan/evidence/)
+# Build an evidence pack (stored in ~/.zurvan/evidence-packs/)
 python scripts/cli.py evidence build --topic "search architecture" --hybrid --graph
 
 # List and inspect packs
 python scripts/cli.py evidence list
-python scripts/cli.py evidence inspect <pack-id>
+python scripts/cli.py evidence inspect PACK_ID
 
 # Export a pack
-python scripts/cli.py evidence export <pack-id> --format markdown
+python scripts/cli.py evidence export PACK_ID --format markdown
 
 # Compose a report from a pack
-python scripts/cli.py report compose --pack <pack-id> --template evidence_digest
+python scripts/cli.py report compose --pack PACK_ID --template evidence_digest
 
 # Validate and export a report
-python scripts/cli.py report validate <report-id>
-python scripts/cli.py report export <report-id> --format markdown
+python scripts/cli.py report validate REPORT_ID
+python scripts/cli.py report export REPORT_ID --format markdown
 
 # Publish a report bundle
-python scripts/cli.py publish export <report-id>
-python scripts/cli.py publish bundle <report-id>
+python scripts/cli.py publish export REPORT_ID
+python scripts/cli.py publish bundle REPORT_ID
 ```
 
 ### Review Workbench
 ```bash
-# Launch local review UI (http://127.0.0.1:8768)
+# Launch local review UI (http://127.0.0.1:8765)
 python scripts/cli.py review serve
 
 # Audit citations and detect unsafe content
@@ -108,19 +117,21 @@ python scripts/cli.py review index rebuild
 python scripts/cli.py trace list
 
 # Inspect a trace JSON document
-python scripts/cli.py trace inspect <trace-id>
+python scripts/cli.py trace inspect TRACE_ID
 
 # Validate trace schema, required fields, and payload hashes
-python scripts/cli.py trace validate <trace-id>
+python scripts/cli.py trace validate TRACE_ID
 
 # Render a deterministic Markdown replay without executing tools
-python scripts/cli.py trace replay <trace-id>
+python scripts/cli.py trace replay TRACE_ID
 ```
 
 ### Evaluation
+
+The retired search instrument is local-only. The default lookup uses the configured instruments directory. A public clone lacks the cleartext items. See [evaluation notes](../eval/README.md) for restrictions.
 ```bash
 # Validate retrieval gold paths
-python scripts/cli.py eval validate-gold --gold eval/search_gold.jsonl
+python scripts/cli.py eval validate-gold
 
 # Evaluate retrieval quality
 python scripts/cli.py eval search --hybrid --min-top3 0.6
@@ -152,11 +163,13 @@ Zurvan provides a native MCP server implementation to directly plug into agents 
 
 ### Transport & Security
 - **Transport**: Supports `stdio` only.
-- **Security**: Starts in strictly **read-only** mode by default (`ZURVAN_MCP_READONLY=1`). To enable write tools, you must explicitly set `ZURVAN_MCP_READONLY=0` in your environment. Absolute paths, `../` traversal, and raw folder access are strictly blocked.
+- **Security**: Starts in strictly **read-only** mode by default (`ZURVAN_MCP_READONLY=1`). To enable write tools, you must explicitly set `ZURVAN_MCP_READONLY=0` in your environment. Absolute paths, `../` traversal, and raw reads are blocked in the default configuration.
 
 ### Exposed MCP Tools
-- **Read**: `zurvan_search`, `zurvan_context`, `zurvan_read_page`, `zurvan_graph_stats`, `zurvan_graph_neighbours`, `zurvan_graph_expand`, `zurvan_eval_search`, `zurvan_validate_gold`.
-- **Write** (if enabled): `zurvan_remember`, `zurvan_decision_add`, `zurvan_claim_add`, `zurvan_question_add`.
+
+The reference server advertises 20 tools. Write tools can appear in listings while writes remain disabled.
+- **Read**: `zurvan_status`, `zurvan_orient`, `zurvan_claim_show`, `zurvan_claim_history`, `zurvan_search`, `zurvan_context`, `zurvan_read_page`, `zurvan_graph_stats`, `zurvan_graph_neighbours`, `zurvan_graph_expand`, `zurvan_eval_search`, `zurvan_validate_gold`.
+- **Write** (if enabled): `zurvan_remember`, `zurvan_decision_add`, `zurvan_decision_set_project`, `zurvan_decision_supersede`, `zurvan_claim_add`, `zurvan_claim_supersede`, `zurvan_claim_retract`, `zurvan_question_add`.
 
 ### Exposed MCP Resources
 - `zurvan://wiki/index`
@@ -165,6 +178,7 @@ Zurvan provides a native MCP server implementation to directly plug into agents 
 - `zurvan://wiki/open-questions`
 - `zurvan://graph/stats`
 - `zurvan://eval/baseline`
+- Resource template for nested paths, `zurvan://file/{+path}`
 
 ### Exposed MCP Prompts
 - `zurvan_project_brief`

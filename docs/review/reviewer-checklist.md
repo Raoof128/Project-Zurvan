@@ -1,9 +1,7 @@
-# Reviewer Checklist
+# Reviewer checklist
 
-When inspecting reports, follow these steps via the local Workbench UI:
-
-1. **Check Citations**: Verify mapped citations cover all claims.
-2. **Check Warnings**: Address missing evidence sections flagged by the templating engine.
-3. **Verify Redaction**: Ensure paths and secrets are hidden.
-4. **Export Format**: Pick Markdown or JSON.
-5. **Share**: Safely move the output to your destination.
+1. Match claims to their sources and verify each quotation in context.
+2. Review warnings, missing evidence, dates and conflicting decisions.
+3. Remove sensitive excerpts, identifiers, private paths and credentials.
+4. [Validate and export](../publication/overview.md) locally. Check the actual files and any bundle.
+5. Confirm the intended audience and permission before sharing.

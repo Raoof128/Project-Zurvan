@@ -1,11 +1,11 @@
-# Publication Export Overview
+# Local publication workflow
 
-Phase 17 adds the ability to export and bundle local Zurvan reports for external sharing.
+Use the actual report ID from `zurvan report compose --pack PACK_ID`. Review the report, evidence and warnings locally first. Stop if any validation fails.
 
-The process:
-1. Review report locally.
-2. Run `zurvan publish validate` to ensure no secrets or absolute paths are leaked.
-3. Run `zurvan publish export` to generate a safe Markdown, JSON, or HTML file.
-4. Run `zurvan publish bundle` to zip all components alongside the citation appendix.
+```bash
+zurvan publish validate REPORT_ID
+zurvan publish export REPORT_ID --format markdown
+zurvan publish bundle REPORT_ID --format zip
+```
 
-By default, all publications are strictly written to `~/.zurvan/publications/` to ensure no data is leaked back into the public source tree.
+The default output directory is `~/.zurvan/publications/`. Check any `ZURVAN_CONFIG_DIR` override. Inspect [the exported files](export-formats.md) and the extracted bundle, including its [citations](citation-appendix.md). Automatic checks have [limits](safety.md). Export creates local files. Sharing requires separate authorization.

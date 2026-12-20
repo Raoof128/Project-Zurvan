@@ -15,17 +15,9 @@
 - Frozen research artifacts must not be mutated: `eval/provenance_real_*.jsonl`, their committed traces under `data/traces/`, and the recorded 2C/1B metrics (86%/79%: expected-source recall on two frozen 12-query provenance pilots, scored against different index builds and not comparable with each other; not a retrieval-accuracy figure).
 - Retrieval ranking/indexing changes require a documented before/after `eval_search` run in CHANGELOG.md.
 - R3 (MCP/tool-call provenance events) is not built yet — never claim complete provenance.
-- **No public pushes.** Per Raouf (2026-07-04) do not `git push` to the public remote; Zurvan data stays local. A `.git/hooks/pre-push` hook enforces this; only override (`ZURVAN_ALLOW_PUSH=1 git push`) when Raouf explicitly requests that specific push. The Claude's Constitution digest (Phase 26) was the last sanctioned public push. Local commits are fine.
-- **A tracked page must DECLARE its project.** `wiki/decisions/` and `wiki/digests/`
-  are tracked but this store holds every project's memory, and the remote is public.
-  `public_repo_guard` publishes a page only if its frontmatter carries
-  `project: <name>` naming a project in `PUBLIC_PROJECTS`. Tags do NOT confer
-  publishability — that failed open, because a page tagged `zurvan` plus an unlisted
-  private project passed. No `project:` means blocked. Adding a project to the
-  allowlist is a deliberate act: it means that project's decisions are publishable.
-  `wiki/claims/` and `wiki/sources/` are blocked outright (claims quote sources
-  verbatim), and gitignore globs for generated pages are case-folded because
-  gitignore matching is case-sensitive while the CLI writes lowercase names.
+- **No public pushes.** Per Raouf (2026-07-04) do not `git push` to the public remote; Zurvan data stays local. A `.git/hooks/pre-push` hook enforces this; only override (`ZURVAN_ALLOW_PUSH=1 git push`) when Raouf explicitly requests that specific push. Local commits are fine.
+- **Keep the knowledge base private.** Only placeholder files under `wiki/` belong in the public checkout. Never force-add generated pages. If a decision or digest reaches the index, `public_repo_guard` also checks its declared `project:` against `PUBLIC_PROJECTS`. Tags cannot authorize publication. Raw sources, source pages and claims remain private.
+- See the [Zurvan skill](.claude/skills/zurvan/SKILL.md) for the cross-project workflow. After managed writes, check the final ledger, search and graph revisions. Do not start a second publisher while the watcher runs.
 - Quality gate before claiming done: `pytest` (0 failed), `public_repo_guard.py`, `git diff --check`.
 - **Boundary's gates are MEASURED as of 2026-09-17: recall 10/10, operational
   false positives 0/200.** Read the history before quoting any number, because
@@ -85,28 +77,24 @@ See `CLAUDE.md` for the agent quickstart (commands, layout).
 
 ## Change Entries
 
-### 2026-12-19 (Australia/Sydney) — Z3a-H hash prefix lane: every DEV gate passed at 0 bytes; **adopted** in the opt-in planner (`zurvan search --plan`)
-
-- **Scope:** Z3a follow-up to the Z3a-T result (2026-12-17b): a hash-only lane that needs no new index. Spec `docs/superpowers/specs/2026-12-13-z3a-query-planner-design.md` §5.7.3 (declared before the run, `a46b185`) and §5.7.4 (result).
-- **Why:** all of the trigram gain was in `hash`. The nine DEV hash items it fixed (indexes 26–34) carry a 16-, 24- or 32-hex key that is never a whole token in the word index but begins a longer hex token in exactly one chunk. An FTS5 prefix query on the existing `chunks_fts` finds that. The lane was designed from this DEV read, so the DEV pass checks mechanics; it is not independent evidence of gain.
-- **Lane:** `exact_lane.hash_prefix_hits` runs `"<key>"*` for a 12–64 character hex key only (anything else never reaches FTS5), top 200 by bm25, kept only when the text or heading contains the key, cap 50. The planner uses it for routed `hash` queries; `hash_prefix=True` is now the default in `plan_search` (`False` turns it off). `eval planner --hash-prefix` scores phrase vs phrase + prefix on one snapshot and one hybrid cache, records the index SHA-256 before and after, and refuses a snapshot with no index.
-- **Measurement (one run, snapshot `z3a-h-dev-20261218T014857011756Z-43730`, revision 4545, 190 scored DEV items):** critical-strata R@10 (64 pooled) 0.797 → **0.937** (+0.141, needed +0.03); `hash` 0.231 → 0.923 (R@1 0.154 → 0.846); the other four critical strata identical; index SHA-256 `e20b861d…` identical before and after (**0 bytes**, against trigram's 1.70 GB); worst planner-own p95 148 ms (`error_string`; `hash` 18 ms), limit 500, measured under heavy host load; misroutes, identity violations and false not-found 0. Overall R@1 / R@3 / R@10 / MRR: 0.647 / 0.742 / 0.822 / 0.733 (phrase only) → 0.695 / 0.789 / 0.870 / 0.780; the hybrid baseline on the snapshot is 0.642 / 0.742 / 0.822 / 0.729. Report `~/.zurvan/reports/z3a-h-dev-2026-12-18.json` (0600).
-- **Unchanged:** default search, the MCP tools and the Rust server (only `zurvan search --plan` calls `plan_search`). Live smoke: a 16-hex prefix of a 64-hex corpus digest comes back first as a T1 hit with `--plan`, third without.
-- **Files:** `scripts/exact_lane.py`, `scripts/query_planner.py`, `scripts/eval_planner.py`, `scripts/cli.py`, `tests/test_z3a_hash_prefix.py` (new, 27 tests), `tests/test_eval_planner.py`, the Z3a spec; commits `a46b185`, `d94f671`, `53ff092` (fast-forwarded to main). Branch `z3a-h-hash-prefix` kept.
-- **Verification:** full suite on main `PYTHONPATH=. python -m pytest -q` → 4313 passed, 9 skipped, 0 failed (1 h 30 min on a loaded host); planner/lane/resolver/router/eval/CLI tests 160 passed; `public_repo_guard.py` passed; `git diff --check` clean.
-- **Follow-ups:** whether the lane gains on unseen queries needs a sealed HOLDOUT run (suite `cb5a63c7`, 6 runs left), a separate decision not taken here. DEV hash indexes 35–38 carry no hex key and stay out of reach.
-
-### 2026-12-17b (Australia/Sydney) — Z3a-T trigram lane measured on DEV: hash recall 0.231 → 0.923, but the index grows 1.70 GB (limit 1.0 GB): **not adopted**
+### 2026-12-20e (Australia/Sydney) — Zurvan skill and documentation audit
 
 Raouf:
-- **Scope:** Raouf: "proceed go to nextstep". The next roadmap item after Z3a.1 is the §5.7 trigram experiment (canonical Z3 "dual lexical search"), unblocked because Z3a.1 passed the §5.6 gates. Declared in spec §5.7.1 before the run; one DEV run; no sealed budget used.
-- **Code (branch `z3a-t-trigram`, `211a6a1`, unmerged):** `exact_lane.build_trigram_table` / `trigram_literal_hits`, `plan_search(..., trigram=False)`, `eval planner --trigram`; 12 tests, written first. Off by default and empty on any index without `chunks_tri`.
-- **Run:** snapshot `z3a-t-dev-20261217T112918183078Z-83196` cloned to `~/.zurvan/z3a-t/clone` (separate inode from the live index); `chunks_tri` built there only: 496,244 rows, 95.6 s, 1,951,522,816 → 3,648,262,144 bytes.
-- **Result (spec §5.7.2):** critical-strata R@10 0.797 (phrase only) → 0.937 with trigram (needed +0.03): pass. No stratum worse: pass. Planner-own p95 at most 236 ms (limit 500): pass. Growth 1.70 GB (limit 1.0 GB): **fail**, so not adopted. The whole gain is `hash` (0.231 → 0.923, nine items, indexes 26 to 34); overall R@10 0.822 → 0.870, MRR 0.733 → 0.780.
-- **Meaning:** nothing changes in the live index, default search, MCP or the Rust server. A narrower hash-only substring or prefix lane might keep the gain at a fraction of the size; that is a new change with its own declaration, never this one rerun with the limit moved.
-- **Files:** `docs/superpowers/specs/2026-12-13-z3a-query-planner-design.md` (§5.7.1, §5.7.2); AGENTS.md, CHANGELOG.md, `docs/agents-history.md` (rotation). Branch-only: `scripts/exact_lane.py`, `scripts/query_planner.py`, `scripts/eval_planner.py`, `scripts/cli.py`, `tests/test_z3a_trigram.py`, `tests/test_eval_planner.py`.
-- **Verification:** on the branch, `test_z3a_trigram.py`, `test_eval_planner.py`, `test_query_planner.py`, `test_exact_lane.py`, `test_direct_resolver.py` 93 passed; report `~/.zurvan/reports/z3a-t-dev-2026-12-17.json` (0600); `public_repo_guard.py`; `git diff --check`.
-- **Follow-ups:** (1) a declared hash-only lane, if wanted. (2) Raouf: rotate the sudo password. (3) Raouf: say "push" to publish the local commits.
+- **Scope** — Review the public documentation and align the Zurvan skill for Codex and Claude Code.
+- **Summary** — Document managed writes, project selection, refresh verification, the actual MCP surface and archive limits. Correct setup, publication and recovery examples. Record the sealed planner result and preserve dated evidence. Add working links for entries archived verbatim.
+- **Files** — Shared skill, README, agent instructions, operator guides, workflow examples, status receipts and generated index, changelog and archive.
+- **Verification** — Audited 128 Markdown files and five structured documentation files. Checked 37 public URL destinations. Both clients listed the updated skill. Both servers listed 20 tools, six fixed resources, one resource template and four prompts. An isolated first build indexed 4,937 chunks and returned the ingested example. After supplying the local audit inputs, 320 targeted tests passed. Both additional offline MiniLM lifecycle tests passed.
+- **Follow-ups** — Historical command fragments remain as evidence. Use the current guides for execution. The separate Rust candidate still requires deployment qualification.
+
+### 2026-12-20d (Australia/Sydney) — Faster first search after publication
+
+Raouf:
+- **Scope** — Reduce the cost of opening a new vector cache and verify automatic log publication end to end.
+- **Summary** — Compute exact lengths with the first dot products. Cache only lengths per block and generation. Use bounded positional reads against the leased file on macOS. Test scalar equality, concurrent initialization, replacement, post-edit search, graph links and both active and fresh readers.
+- **Files** — `rust/zurvan-mcp/src/vectors.rs`, `tests/test_package_d_e2e.py`, testing and server guides, refresh plan, roadmap and status records.
+- **Before and after** — Rejected a copied test index from revision 5 before scoring. On synthetic MiniLM revision 6, manifest `6cc467c2548e161c4274630ff43db790a63a57cf26f20356dab87630b35ab539`, twelve authored queries gave identical Python rows and top-1, top-3 and MRR of 1.0, digest `7feac912e5800118da1ed72120d63acd47a0ec38099c3107f8a3be06ad153efc`. The installed copy, D7 and the candidate agreed on every complete Rust response, digest `063d5bd1535d9502dfe015e46e46d078ebc66797d96dfc4c18ee65626aa5365a`.
+- **Verification** — Isolated Python sweep across 237 modules, 4,434 passed and nine skipped. The opt-in VM module separately passed all three cases. The additional log-to-reader case and original lifecycle both passed with mock and offline MiniLM. All 152 Rust tests including ignored cases, Clippy, both MCP smokes, 150 parity cases, doctor and self-test passed. The first overlapping timing runs were invalidated. The [first-search study](docs/superpowers/plans/2026-12-15-refresh-and-first-search.md#first-search-after-publication-20-december-2026) records valid comparisons and the slower second call.
+- **Follow-ups** — Over 20 replacement pairs first-call p95 fell from 1,367 to 418 ms. The slowest first call with 16 simultaneous readers was 1,749 ms after a managed edit. Keep the candidate separate and retain the existing server pending contention, device and transport qualification. No sealed evaluation or public release.
 
 Newest first. Entries older than the most recent two are archived **verbatim** in
 [docs/agents-history.md](docs/agents-history.md); append new entries here per the change protocol.
