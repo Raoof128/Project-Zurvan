@@ -2,10 +2,21 @@
 
 Entries move here verbatim from [AGENTS.md](../AGENTS.md). Links inside the original entries use the repository root as their base. For the archived root-relative links, use these local destinations.
 
+- [First-search study](superpowers/plans/2026-12-15-refresh-and-first-search.md#first-search-after-publication-20-december-2026)
 - [Automatic refresh and contention](superpowers/plans/2026-12-15-refresh-and-first-search.md#automatic-refresh-and-reader-contention-20-december-2026)
 - [Release exercise](superpowers/plans/2026-12-15-refresh-and-first-search.md#19-december-isolated-release-exercise), [publication follow-up](superpowers/plans/2026-12-15-refresh-and-first-search.md#publication-follow-up) and [refresh plan](superpowers/plans/2026-12-15-refresh-and-first-search.md)
 - [Publication checks](TESTING.md#package-d-publication-checks), [Rust server design](superpowers/specs/2026-10-19-rust-mcp-server-design.md) and [upgrade roadmap](superpowers/specs/2026-10-22-zurvan-audit-and-upgrade-roadmap.md)
 - [Boundary closure](boundary-v1-closure.md) and [archive](agents-history.md)
+
+### 2026-12-20d (Australia/Sydney) — Faster first search after publication
+
+Raouf:
+- **Scope** — Reduce the cost of opening a new vector cache and verify automatic log publication end to end.
+- **Summary** — Compute exact lengths with the first dot products. Cache only lengths per block and generation. Use bounded positional reads against the leased file on macOS. Test scalar equality, concurrent initialization, replacement, post-edit search, graph links and both active and fresh readers.
+- **Files** — `rust/zurvan-mcp/src/vectors.rs`, `tests/test_package_d_e2e.py`, testing and server guides, refresh plan, roadmap and status records.
+- **Before and after** — Rejected a copied test index from revision 5 before scoring. On synthetic MiniLM revision 6, manifest `6cc467c2548e161c4274630ff43db790a63a57cf26f20356dab87630b35ab539`, twelve authored queries gave identical Python rows and top-1, top-3 and MRR of 1.0, digest `7feac912e5800118da1ed72120d63acd47a0ec38099c3107f8a3be06ad153efc`. The installed copy, D7 and the candidate agreed on every complete Rust response, digest `063d5bd1535d9502dfe015e46e46d078ebc66797d96dfc4c18ee65626aa5365a`.
+- **Verification** — Isolated Python sweep across 237 modules, 4,434 passed and nine skipped. The opt-in VM module separately passed all three cases. The additional log-to-reader case and original lifecycle both passed with mock and offline MiniLM. All 152 Rust tests including ignored cases, Clippy, both MCP smokes, 150 parity cases, doctor and self-test passed. The first overlapping timing runs were invalidated. The [first-search study](docs/superpowers/plans/2026-12-15-refresh-and-first-search.md#first-search-after-publication-20-december-2026) records valid comparisons and the slower second call.
+- **Follow-ups** — Over 20 replacement pairs first-call p95 fell from 1,367 to 418 ms. The slowest first call with 16 simultaneous readers was 1,749 ms after a managed edit. Keep the candidate separate and retain the existing server pending contention, device and transport qualification. No sealed evaluation or public release.
 
 ### 2026-12-20c (Australia/Sydney) — Automatic refresh after log edits
 

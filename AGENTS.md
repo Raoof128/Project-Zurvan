@@ -77,6 +77,15 @@ See `CLAUDE.md` for the agent quickstart (commands, layout).
 
 ## Change Entries
 
+### 2026-12-20f (Australia/Sydney) — Cross-project documentation checks
+
+Raouf:
+- **Scope** — Check how the operator guides select stores and handle partial search results.
+- **Summary** — Dispatch refresh commands explicitly to the registered checkout. Explain hybrid warnings, decision comparison rules, local evidence review and the limits of the CLI version label.
+- **Files** — Federation, decisions, evidence and release guides, agent archive and change logs.
+- **Verification** — All 62 selected workspace, federation, decision, policy, evidence and status tests passed. The updated command examples parsed against the current CLI.
+- **Follow-ups** — Keep federated output private and check warnings before relying on project coverage.
+
 ### 2026-12-20e (Australia/Sydney) — Zurvan skill and documentation audit
 
 Raouf:
@@ -85,16 +94,6 @@ Raouf:
 - **Files** — Shared skill, README, agent instructions, operator guides, workflow examples, status receipts and generated index, changelog and archive.
 - **Verification** — Audited 128 Markdown files and five structured documentation files. Checked 37 public URL destinations. Both clients listed the updated skill. Both servers listed 20 tools, six fixed resources, one resource template and four prompts. An isolated first build indexed 4,937 chunks and returned the ingested example. After supplying the local audit inputs, 320 targeted tests passed. Both additional offline MiniLM lifecycle tests passed.
 - **Follow-ups** — Historical command fragments remain as evidence. Use the current guides for execution. The separate Rust candidate still requires deployment qualification.
-
-### 2026-12-20d (Australia/Sydney) — Faster first search after publication
-
-Raouf:
-- **Scope** — Reduce the cost of opening a new vector cache and verify automatic log publication end to end.
-- **Summary** — Compute exact lengths with the first dot products. Cache only lengths per block and generation. Use bounded positional reads against the leased file on macOS. Test scalar equality, concurrent initialization, replacement, post-edit search, graph links and both active and fresh readers.
-- **Files** — `rust/zurvan-mcp/src/vectors.rs`, `tests/test_package_d_e2e.py`, testing and server guides, refresh plan, roadmap and status records.
-- **Before and after** — Rejected a copied test index from revision 5 before scoring. On synthetic MiniLM revision 6, manifest `6cc467c2548e161c4274630ff43db790a63a57cf26f20356dab87630b35ab539`, twelve authored queries gave identical Python rows and top-1, top-3 and MRR of 1.0, digest `7feac912e5800118da1ed72120d63acd47a0ec38099c3107f8a3be06ad153efc`. The installed copy, D7 and the candidate agreed on every complete Rust response, digest `063d5bd1535d9502dfe015e46e46d078ebc66797d96dfc4c18ee65626aa5365a`.
-- **Verification** — Isolated Python sweep across 237 modules, 4,434 passed and nine skipped. The opt-in VM module separately passed all three cases. The additional log-to-reader case and original lifecycle both passed with mock and offline MiniLM. All 152 Rust tests including ignored cases, Clippy, both MCP smokes, 150 parity cases, doctor and self-test passed. The first overlapping timing runs were invalidated. The [first-search study](docs/superpowers/plans/2026-12-15-refresh-and-first-search.md#first-search-after-publication-20-december-2026) records valid comparisons and the slower second call.
-- **Follow-ups** — Over 20 replacement pairs first-call p95 fell from 1,367 to 418 ms. The slowest first call with 16 simultaneous readers was 1,749 ms after a managed edit. Keep the candidate separate and retain the existing server pending contention, device and transport qualification. No sealed evaluation or public release.
 
 Newest first. Entries older than the most recent two are archived **verbatim** in
 [docs/agents-history.md](docs/agents-history.md); append new entries here per the change protocol.

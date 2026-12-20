@@ -1,24 +1,5 @@
-# Versioning
+# Identifying an installation
 
-Zurvan tracks its own version and active features locally.
+Run `zurvan version` to see the CLI version label, Python version, checkout root and a feature summary. Keep the local path private. The label can span multiple commits. Use `git rev-parse HEAD` in the checkout for the exact revision and verify the selected MCP executable separately.
 
-## Check Version
-
-Run:
-```bash
-zurvan version
-```
-
-This will print:
-- Current Zurvan Version
-- Python Version
-- Project Root Path
-- A checklist of currently enabled Major Features (like CLI Memory, Graph Lite, MCP Server, etc.)
-
-## Health Checks
-If something isn't working, check the system health:
-```bash
-zurvan doctor
-```
-
-This checks all required directories, files, databases, and safety configurations.
+Run `zurvan doctor` for an installation check, then `zurvan knowledge status` and `zurvan refresh status` for store and publication state. Confirm the current ledger and both index revisions before relying on results.

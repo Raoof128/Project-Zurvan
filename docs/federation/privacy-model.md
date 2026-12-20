@@ -1,16 +1,7 @@
-# Federation Privacy Model
+# Federation privacy
 
-Zurvan Federation operates under strict local-first privacy rules.
+Federated search runs locally against selected stores. Use `--projects` to restrict scope. Context combines source text from those projects, so keep it within the authorized audience.
 
-## 1. No Data Bleed
-Files are never copied between projects. When you run `context-all`, the generated markdown bundle is assembled in memory and printed to stdout. It is up to you (or your LLM client) what to do with that bundle.
+Source paths are normally relative. Results can still contain project names, snippets, index paths, warnings and private information. Verbose diagnostics can expose additional paths. Check the actual output before sharing any subset. Never commit the local project registry or raw terminal captures.
 
-## 2. No Absolute Path Leakage
-By default, commands like `federation stats` and `search-all` hide absolute paths (using `~` shortcuts or relative paths). This is to ensure that if you copy-paste terminal output into an LLM or issue tracker, your private directory structure isn't leaked.
-Use `--verbose` to see full absolute paths.
-
-## 3. Local Registry Only
-The registry of projects is kept in `~/.zurvan/projects.json`. It is never committed to the public Zurvan repository.
-
-## 4. No Cloud
-Federation does not use cloud sync or remote databases. All cross-project searches are done locally by querying each project's SQLite databases sequentially.
+The registry defaults to `~/.zurvan/projects.json` and can move with `ZURVAN_CONFIG_DIR`. See the [workspace guide](../workspaces/overview.md) before changing targets.

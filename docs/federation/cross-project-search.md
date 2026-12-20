@@ -15,9 +15,8 @@ zurvan project search-all "agent memory" --hybrid
 zurvan project search-all "roadmap" --projects work-project side-hustle
 ```
 
-## Results Format
-Results are ranked collectively across all searched projects and labelled clearly with the project name. Source paths are kept relative to their respective project roots to maintain path privacy.
+## Results and coverage
 
-## Strict Mode
-By default, if a registered project is missing its search index or has been deleted from your disk, `search-all` will skip it and print a warning. 
-If you want the command to fail entirely when a project is unhealthy, use `--strict`.
+The output includes ranked results, warnings and a list of selected projects. Check warnings for skips and search failures. A listed project may have produced no usable results. Keep excerpts and index paths private.
+
+`--strict` rejects invalid registered workspaces during discovery. A missing hybrid search index or a per-project search error can still produce a warning and partial results. Verify each expected project separately when coverage matters. See [recovery steps](workflows.md).

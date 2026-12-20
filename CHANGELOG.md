@@ -1,5 +1,14 @@
 ## Change Log
 
+### 2026-12-20f (Australia/Sydney) — Cross-project documentation checks
+
+Raouf:
+- **Scope** — Check how the operator guides select stores and handle partial search results.
+- **Summary** — Dispatch refresh commands explicitly to the registered checkout. Explain hybrid warnings, decision comparison rules, local evidence review and the limits of the CLI version label.
+- **Files** — Federation, decisions, evidence and release guides, agent archive and change logs.
+- **Verification** — All 62 selected workspace, federation, decision, policy, evidence and status tests passed. The updated command examples parsed against the current CLI.
+- **Follow-ups** — Keep federated output private and check warnings before relying on project coverage.
+
 ### 2026-12-20e (Australia/Sydney) — Zurvan skill and documentation audit
 
 Raouf:

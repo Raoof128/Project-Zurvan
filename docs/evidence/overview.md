@@ -1,14 +1,7 @@
-# Evidence Packs Overview
+# Evidence packs
 
-Evidence Packs are shareable, citation-backed bundles of knowledge created from your federated local projects. They aggregate search results, graph context, decisions, claims, and policy radar pings into a unified artifact.
+An evidence pack gathers local search results and optional graph, decision and policy context into a source for reports. Restrict the source projects to the task and inspect the resulting citations.
 
-## Why Evidence Packs?
+By default, packs live under `~/.zurvan/evidence-packs/`. A configuration override can change the destination. [Redaction](redaction.md) applies pattern checks to selected content. Excerpts, identifiers, project names and metadata may remain sensitive. Review the actual export and confirm permission before sharing.
 
-When you need to make a project decision, draft a report, or explain a technical context, you need evidence. Evidence Packs automate the gathering of this context safely, without relying on cloud synchronization, LLMs, or external APIs. 
-
-## Key Guarantees
-
-- **Local First**: Everything is built locally.
-- **Redaction by Default**: Absolute paths, emails, and secrets are redacted automatically.
-- **Immutable Raw Data**: Raw project sources are never read directly by default and never included.
-- **No Path Leaks**: Packs are saved to `~/.zurvan/evidence-packs/` to prevent accidental commits.
+See [building packs](building-packs.md) and the [review workflow](workflows.md).

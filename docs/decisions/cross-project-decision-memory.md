@@ -33,5 +33,5 @@ zurvan project decisions-stale --days 90
 ## Privacy Model
 - Decision memory scans only run locally.
 - Full text of decisions is kept out of the central SQLite cache by default.
-- Absolute paths are hidden by default to prevent leakage when sharing terminal output.
+- Keep excerpts, project labels, paths and diagnostics private even when paths are shortened.
 - `raw/`, `dist/`, and `.git/` directories are always excluded.

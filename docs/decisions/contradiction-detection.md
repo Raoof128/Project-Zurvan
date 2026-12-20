@@ -1,16 +1,7 @@
-# Contradiction Detection
+# Decision conflict candidates
 
-Zurvan heuristically detects possible contradictions across different projects.
+Run `zurvan project decisions-conflicts` to identify decisions on similar topics across different projects.
 
-Run the detector:
-```bash
-zurvan project decisions-conflicts
-```
+The comparison lowercases each title and extracts its unique words. It divides the number of shared words by the total number of distinct words in both titles. Pairs scoring at least 0.4 are flagged for review. A difference in status changes the explanation. Matching statuses can still produce a candidate.
 
-## How It Works
-Contradiction detection relies on:
-1. High keyword overlap in titles and excerpts.
-2. The decisions exist in *different* projects.
-3. The decisions have diverging `status` fields (e.g. `accepted` vs `rejected`) OR are sufficiently similar across different projects to warrant a policy review.
-
-**Note**: This is a heuristic detection algorithm. It does not use LLMs or cloud endpoints, so the output contains "Conflict Candidates", not guaranteed contradictions.
+Read both decisions, dates and project constraints before concluding that the policies conflict.
