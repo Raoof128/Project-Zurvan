@@ -2,6 +2,10 @@
 //! keyword live scan — ports of `hybrid_search.search_hybrid`,
 //! `context_export._search_internal` and `tool_zurvan_search`.
 
+mod postings;
+#[cfg(target_os = "macos")]
+mod scan;
+
 use crate::config::Config;
 use crate::corpus::{glob_md, rel};
 use crate::embed::{locate_model, mock, Embedder, Space};
@@ -13,6 +17,8 @@ use rusqlite::Connection;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
+
+pub use postings::prepared::{check_postings_destination, prepare_common_terms};
 
 /// Aggregate stage timing only. Never put queries, results, or paths on
 /// stderr. Each guard also reports early returns and failed attempts.
@@ -29,6 +35,15 @@ impl Drop for Stage {
         use std::io::Write;
         let _ = writeln!(std::io::stderr().lock(), "zurvan_profile {} {}us", self.0, self.1.elapsed().as_micros());
     }
+}
+
+/// Coordinate only explicit, read-only local clients. Small stores keep
+/// their usual startup policy even when the option is requested.
+#[cfg(target_os = "macos")]
+pub(crate) fn join_requested() -> bool {
+    std::env::var("ZURVAN_MCP_JOIN_SCANS").as_deref() == Ok("1")
+        && crate::config::readonly()
+        && !crate::config::allow_raw()
 }
 
 /// `hybrid_search.MIN_HYBRID_SCORE`; inclusion needs strictly more.
@@ -141,6 +156,7 @@ const FTS_MMAP: &str = "PRAGMA mmap_size=2147418112;";
 pub struct FtsPool {
     pub generation: crate::store::Generation,
     parts: Vec<(Mutex<Connection>, i64, i64)>,
+    postings: postings::TermPostings,
 }
 
 // SQLite can seek to each endpoint for a single aggregate. Combining the
@@ -177,7 +193,11 @@ impl FtsPool {
             c.execute_batch(FTS_MMAP).map_err(|e| e.to_string())?;
             conns.push(c);
         }
-        Ok(FtsPool { generation, parts: conns.into_iter().zip(bounds).map(|(c, (a, b))| (Mutex::new(c), a, b)).collect() })
+        Ok(FtsPool {
+            generation,
+            parts: conns.into_iter().zip(bounds).map(|(c, (a, b))| (Mutex::new(c), a, b)).collect(),
+            postings: postings::TermPostings::new(lo, hi),
+        })
     }
 
     /// `fts_scores` for this generation, the ranges queried in parallel.
@@ -188,7 +208,11 @@ impl FtsPool {
     // A full semantic scan probes every cache row. Use contiguous weights
     // instead of building and probing a hash table for each search.
     fn dense_scores(&self, cache: &VectorCache, query: &str) -> Result<Vec<f64>, String> {
-        let parts = self.matches(query)?;
+        let Some(m) = fts_match(query) else { return Ok(Vec::new()) };
+        if let Some(weights) = self.postings.dense(self, cache, &m)? {
+            return Ok(weights);
+        }
+        let parts = self.match_expression(&m)?;
         if parts.iter().all(Vec::is_empty) {
             return Ok(Vec::new());
         }
@@ -201,6 +225,10 @@ impl FtsPool {
 
     fn matches(&self, query: &str) -> Result<Vec<Vec<(i64, f64)>>, String> {
         let Some(m) = fts_match(query) else { return Ok(Vec::new()) };
+        self.match_expression(&m)
+    }
+
+    fn match_expression(&self, m: &str) -> Result<Vec<Vec<(i64, f64)>>, String> {
         let chunks: Vec<Vec<(i64, f64)>> = self
             .parts
             .par_iter()
@@ -305,6 +333,7 @@ pub struct SearchState {
     pub cfg: Arc<Config>,
     pub meta: Arc<MetaCache>,
     pub loader: Loader,
+    pub(crate) planner_cache: crate::planner::ResolverCache,
     /// Keyword mode's accelerator (IOU-13): same results, cached text.
     pub keywords: crate::keyword::KeywordCache,
     /// The FTS connections for the generation being served.
@@ -346,6 +375,7 @@ impl SearchState {
             keywords: crate::keyword::KeywordCache::new(keyword_dirs),
             fts: Mutex::new(None),
             loader: Loader::default(),
+            planner_cache: Default::default(),
             embedder: Mutex::new(ModelSlot::Untried),
             model_retry: MODEL_RETRY,
             load_model: Arc::new(|| locate_model().and_then(|d| Embedder::load(&d)).map(Arc::new)),
@@ -375,8 +405,26 @@ impl SearchState {
         if let Some(p) = slot.as_ref().filter(|p| p.generation == meta.generation) {
             return Ok(p.clone());
         }
-        let p = Arc::new(FtsPool::open(&self.cfg.search_db, meta.generation, FTS_PARTS)?);
+        // Each SQLite statement recomputes the query-wide BM25 statistics.
+        // Extra partitions cannot run concurrently beyond the Rayon pool,
+        // but each still incurs that work and another mapping per reader.
+        let parts = FTS_PARTS.min(rayon::current_num_threads());
+        let mut pool = FtsPool::open(&self.cfg.search_db, meta.generation, parts)?;
+        pool.postings.prepared = postings::prepared::Prepared::discover(&self.cfg, meta);
+        let p = Arc::new(pool);
         *slot = Some(p.clone());
+        // Schedule at most one speculative walk for a new large generation.
+        // The foreground stamp still checks the generation and five-second
+        // freshness window, including when the worker lost a race or failed.
+        #[cfg(target_os = "macos")]
+        if meta.embeddings >= 8192 && join_requested() && std::env::var("ZURVAN_MCP_STAMP").as_deref() != Ok("0") {
+            let (cfg, cache) = (self.cfg.clone(), self.meta.clone());
+            let _ = std::thread::Builder::new().name("freshness".into()).spawn(move || {
+                if let Ok(_guard) = cache.warming.try_lock() {
+                    let _ = crate::status::freshness(&cfg, &cache);
+                }
+            });
+        }
         Ok(p)
     }
 
@@ -524,19 +572,17 @@ impl SearchState {
             let _timing = stage("fts_pool");
             self.fts_pool(&meta)?
         };
-        // Both inputs are pinned to this generation. Keep the scores local
-        // to this request so hidden-hit refills need only repeat selection.
-        let (kw, semantic) = rayon::join(
-            || {
-                let _timing = stage("fts");
-                pool.dense_scores(&cache, query)
-            },
-            || {
-                let _timing = stage("semantic");
-                cache.semantic_scores(&qv)
-            },
-        );
-        let kw = kw?;
+        // Only an identical, still-running scan of these two leased files
+        // can supply the first selection. Any refill is computed locally.
+        #[cfg(target_os = "macos")]
+        let (mut shared, mut publisher) = match scan::start(&self.cfg, &meta, &cache, query, &qv, limit) {
+            scan::Work::Joined(rows) => (Some(rows), None),
+            scan::Work::Leader(tx) => (None, Some(tx)),
+            scan::Work::Local => (None, None),
+        };
+        #[cfg(not(target_os = "macos"))]
+        let mut shared = None;
+        let mut arrays = None;
         // IOU-Z2-6 / spec §7.5a: the index forgets a claim only when it is
         // rebuilt, so a hit on a claim page that is no longer current is
         // dropped here and the result refilled to `limit` from a deeper top-k.
@@ -544,9 +590,30 @@ impl SearchState {
         // frontmatter read per claim hit.
         let mut k = limit;
         let hits = loop {
-            let timing = stage("scoring");
-            let top = cache.rank(&semantic, k, |row| kw.get(row).copied().unwrap_or(0.0));
-            drop(timing);
+            let top = if let Some(rows) = shared.take() {
+                rows
+            } else {
+                if arrays.is_none() {
+                    let (kw, semantic) = rayon::join(
+                        || {
+                            let _timing = stage("fts");
+                            pool.dense_scores(&cache, query)
+                        },
+                        || {
+                            let _timing = stage("semantic");
+                            cache.semantic_scores(&qv)
+                        },
+                    );
+                    arrays = Some((kw?, semantic));
+                }
+                let (kw, semantic) = arrays.as_ref().expect("scores initialized");
+                let _timing = stage("scoring");
+                cache.rank(semantic, k, |row| kw.get(row).copied().unwrap_or(0.0))
+            };
+            #[cfg(target_os = "macos")]
+            if let Some(tx) = publisher.take() {
+                let _ = tx.send(scan::encode(&top));
+            }
             #[cfg(test)]
             if let Some(barrier) = self.before_hydrate.lock().unwrap().take() {
                 barrier();
@@ -646,7 +713,7 @@ mod tests {
         ("c5", "wiki/unrelated.md", "sourdough starter hydration notes"),
     ];
 
-    fn mock_store() -> (tempfile::TempDir, Config) {
+    pub(super) fn mock_store() -> (tempfile::TempDir, Config) {
         let dir = tempfile::tempdir().unwrap();
         let cfg = Config::resolve_from(Some(dir.path().to_path_buf()), |_| None);
         let chunks: Vec<Chunk> = DOCS
@@ -657,7 +724,7 @@ mod tests {
         (dir, cfg)
     }
 
-    fn cache_for(cfg: &Config) -> std::sync::Arc<crate::vectors::VectorCache> {
+    pub(super) fn cache_for(cfg: &Config) -> std::sync::Arc<crate::vectors::VectorCache> {
         Loader::default().get(cfg, &MetaCache::default().index(cfg).unwrap(), &|_, _| {}).unwrap()
     }
 

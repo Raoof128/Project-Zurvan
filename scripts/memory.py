@@ -459,7 +459,8 @@ def add_claim_detailed(text: str, source: str, evidence: str, confidence: str,
         return False, f"INVALID: {e}"
     append_claim_log(claim_id, source)
     from scripts import claim_pages
-    print(f"Created {claim_pages.page_path(claim_ledger.current()[claim_id])}")
+    state = claim_ledger.current(claim_id=claim_id)[claim_id]
+    print(f"Created {claim_pages.page_path(state)}")
     return True, None
 
 

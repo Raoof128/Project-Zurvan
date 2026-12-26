@@ -407,6 +407,52 @@ The [automatic refresh and contention study](../plans/2026-12-15-refresh-and-fir
 
 The [paired search study](../plans/2026-12-15-refresh-and-first-search.md#exact-hybrid-search-follow-up-20-december-2026) covers the exact Rust hybrid path. On the generated scale fixture, warm stdio p95 fell from 138.57 to 83.37 ms. All 300 warm and 24 launch pairs returned identical results. Keep production qualification open. Measure validation and full cache streaming on updates, common-term FTS under contention and client startup with real embeddings before considering approximate retrieval or another index.
 
+### 27 December 2026 update
+
+Package C now has an [opt-in MCP planner](../../API.md#planned-search) and a
+[local evidence compiler](../../context-compiler.md). Check the
+[parity and citation results](../../status/index.md) before using them.
+The Z3a.1 sealed decision still stands. The hash-prefix planner needs its
+own declared comparison on unseen queries. Neither the small development
+fixture nor a matching port can establish a retrieval improvement.
+
+The [Package D follow-up](../plans/2026-12-15-refresh-and-first-search.md#reader-follow-up-27-december-2026)
+retains the current scoring loop. Measure the three calls after publication
+under realistic memory pressure before choosing another optimization.
+
+#### Qualification follow-up
+
+The declared Z3b attempt ended with `CANDIDATE_FAILED` and produced no
+quality verdict. Preserve the current ranking and investigate the failure
+stage before considering a new declaration. The [development questions](../../evaluation/2026-12-27-z3b-source-ranking.md)
+show one more first-place hit and two technical regressions. The [evidence
+comparison](../../evaluation/2026-12-27-z4-context-quality.md) found that
+short local references let both selection methods fit more complete evidence
+into small prompts. Check fresh questions before changing either default.
+
+[Incremental refresh](../plans/2026-12-15-refresh-and-first-search.md#reader-and-builder-qualification-27-december-2026)
+now retains identical leading chunks. The staged reader missed both latency
+limits. Leave the installed server in place.
+
+### Latest local qualification, 27 December 2026
+
+[Fresh evidence](../../evaluation/2026-12-27-z4-fresh-evidence.md) preserved
+all 42 targets under tight budgets with compact references, regardless of
+candidate order. Keep reordering opt-in. Two planner versions shared an
+oversized decision-name failure. The developer reproduction cannot attribute
+the protected failure. The [additional reader checks](../../audits/2026-12-27-reader-and-recovery.md)
+met the first-read target at four clients and missed it at 16. All seven
+refresh patterns matched the expected content. No promotion.
+
+### Concurrent macOS reader follow-up, 27 December 2026
+
+With 16 simultaneous readers the first-call p95 was 550 ms for identical requests. Distinct requests missed the one-second target with two Rayon workers per client. The [concurrent search study](../../audits/2026-12-27-concurrent-search.md)
+records the cost of preparing common terms, the storage conditions,
+the full response comparisons and the stopped runs. Keep both switches
+opt-in. A generated workload cannot establish application latency or
+qualify a new default. The protected adapter still needs an operator's
+sanitized failure stage.
+
 ### Original October sequence
 
 These are dependency-ordered work packages, not calendar estimates or authorisation to change production.

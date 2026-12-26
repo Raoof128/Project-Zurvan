@@ -32,6 +32,7 @@ pub const LIST_TTL_MS: u64 = 300_000;
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToolOutput {
     Text(String),
+    Plan { text: String, fields: Value },
     Stats { nodes: i64, edges: i64 },
     /// An explicit tool failure: structured content absent, as Python.
     ArgError(String),
@@ -104,15 +105,19 @@ impl ZurvanServer {
         let me = self.clone();
         std::thread::spawn(move || {
             let _ = me.meta.graph(&me.cfg);
-            // Builds (or opens) the keyword cache, so a first keyword query
-            // does not pay the full read of the corpus.
-            let _ = me.search.keywords.search(&me.cfg.root, "", 1);
             if let Ok(meta) = me.meta.index(&me.cfg) {
                 let _ = me.search.loader.get(&me.cfg, &meta, &|_, _| {});
                 if crate::embed::Space::for_index(meta.provider.as_deref(), meta.model.as_deref()) == crate::embed::Space::Real {
                     let _ = me.search.embedder();
                 }
+                // Avoid mapping a second large corpus into hybrid-only
+                // clients. A first keyword request still builds or opens it.
+                #[cfg(target_os = "macos")]
+                if meta.embeddings >= 8192 && search::join_requested() {
+                    return;
+                }
             }
+            me.search.keywords.warm(&me.cfg.root);
         });
     }
 
@@ -170,6 +175,38 @@ impl ZurvanServer {
                 Ok(parts.join("\n"))
             }
         }
+    }
+
+    fn planned_search(&self, query: &str, limit: usize, progress: &dyn Fn(u64, u64)) -> ToolOutput {
+        let p = match crate::planner::plan_search(&self.search, query, limit, progress) {
+            Ok(plan) => plan,
+            Err(_) => return ToolOutput::ArgError(
+                "Unable to plan search. Check query bounds and zurvan_status.".into(),
+            ),
+        };
+        // Clients that only show text must also see misses and non-current
+        // claims. A related hybrid result is not proof of an exact match.
+        let r = &p.search;
+        let mut lines = Vec::new();
+        let stamp = status::stamp_for(&self.cfg, &r.served, &self.meta, &[]);
+        if !stamp.is_empty() {
+            lines.push(stamp);
+        }
+        lines.push(format!("Plan: {} ({}), resolver {}", p.status, p.route, p.resolver));
+        if let Some(status) = &p.claim_status {
+            lines.push(format!("Claim status: {status}"));
+        }
+        lines.extend(r.notice.iter().cloned());
+        lines.push(search::format_results(&r.hits));
+        let text = crate::text::budget(&lines.join("\n"), crate::text::RESULT_CHAR_BUDGET);
+        let fields = json!({
+            "result": text, "status": p.status, "route": p.route,
+            "rules_fired": p.rules_fired, "resolver": p.resolver,
+            "policy_id": p.policy_id, "claim_status": p.claim_status,
+            "t1_selective": p.t1_selective, "tiers": p.tiers,
+            "chunk_ids": r.hits.iter().map(|h| &h.chunk_id).collect::<Vec<_>>(),
+        });
+        ToolOutput::Plan { text, fields }
     }
 
     /// Run one already-validated tool call. Blocking: callers run it on a
@@ -232,6 +269,12 @@ impl ZurvanServer {
             "zurvan_search" => {
                 let hybrid = args.get("hybrid").and_then(Value::as_bool).unwrap_or(true);
                 let limit = i("limit").unwrap_or(10).clamp(1, 50) as usize;
+                if args.get("plan").and_then(Value::as_bool) == Some(true) {
+                    if !hybrid {
+                        return ToolOutput::ArgError("Planned search requires hybrid=true.".into());
+                    }
+                    return self.planned_search(&s("query"), limit, progress);
+                }
                 ToolOutput::from(self.search_tool(&s("query"), hybrid, limit, progress))
             }
             "zurvan_graph_neighbours" => {
@@ -265,6 +308,12 @@ impl ZurvanServer {
 
 fn to_result(out: ToolOutput) -> CallToolResult {
     match out {
+        ToolOutput::Plan { text, fields } => {
+            let mut r = CallToolResult::success(vec![ContentBlock::text(text)]);
+            r.structured_content = Some(fields);
+            r.is_error = Some(false);
+            r
+        }
         ToolOutput::Text(t) => {
             let mut r = CallToolResult::success(vec![ContentBlock::text(t.clone())]);
             r.structured_content = Some(json!({ "result": t }));

@@ -23,7 +23,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts import build_snapshot, chunk, config, graph_build, incremental_search
-from scripts import knowledge_revision, rebuild_search_index
+from scripts import knowledge_revision, rebuild_search_index, sqlite_publish
 from scripts.index_health import CANONICAL_MODEL, CANONICAL_PROVIDER
 
 ROOT_FILES = (*chunk.ROOT_INDEX_FILES, "CHANGELOG.md")
@@ -155,6 +155,8 @@ def refresh(root: Path):
         try:
             _record(data, state="checking")
             with build_snapshot.capture_build_inputs(root, wait_s=30) as snap:
+                for db in (search, graph):
+                    sqlite_publish.assert_no_sidecars(db)
                 need_search = _search_needed(search, snap)
                 need_graph = _graph_needed(graph, snap)
                 result = dict(revision=snap.revision, search=None, graph=None)
@@ -172,11 +174,18 @@ def refresh(root: Path):
                     else:
                         result["search"] = _search(search, snap)
                 for db, table in ((search, "index_meta"), (graph, "graph_meta")):
+                    sqlite_publish.assert_no_sidecars(db)
+                    sqlite_publish.assert_published_immutable(db)
                     with closing(
                         sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)
                     ) as con:
                         if not _matches(con, table, snap):
                             raise RuntimeError("publication changed during refresh")
+                if not need_search and not need_graph:
+                    # A previous worker may have died between rename and
+                    # directory sync. Both indexes share this one directory.
+                    # If either was replaced above, publish already synced it.
+                    sqlite_publish._fsync_dir(str(data))
                 current = knowledge_revision.current(root)
                 caught_up = (
                     current.state == knowledge_revision.CLEAN

@@ -111,6 +111,13 @@ def test_a_writable_published_store_is_reported(tmp_path):
         sp.assert_published_immutable(canonical)
 
 
+def test_immutable_check_rejects_a_link_to_a_read_only_store(live, tmp_path):
+    linked = tmp_path / "linked.sqlite"
+    linked.symlink_to(live)
+    with pytest.raises(sp.PublicationError, match="regular published file"):
+        sp.assert_published_immutable(linked)
+
+
 # ── gate 15: publication refuses a store that is not self-contained ──────────
 
 @pytest.mark.parametrize("suffix", ["-journal", "-wal", "-shm"])
@@ -261,3 +268,109 @@ def test_the_directory_is_fsynced(tmp_path, monkeypatch):
     monkeypatch.setattr(sp.os, "fsync", lambda fd: calls.append(fd))
     sp._fsync_dir(str(tmp_path))
     assert len(calls) == 1
+
+
+def test_full_sync_device_error_cannot_downgrade_to_plain_fsync(tmp_path, monkeypatch):
+    import errno
+    from types import SimpleNamespace
+
+    path = _db(tmp_path / "generated.sqlite")
+    attempts = []
+
+    def device_error(fd, operation):
+        raise OSError(errno.EIO, "device failed")
+
+    monkeypatch.setattr(sp, "fcntl", SimpleNamespace(F_FULLFSYNC=51, fcntl=device_error))
+    monkeypatch.setattr(sp.os, "fsync", attempts.append)
+    with pytest.raises(OSError) as failed:
+        sp._fsync_file(path)
+    assert failed.value.errno == errno.EIO
+    assert attempts == []
+
+
+def test_unsupported_full_sync_uses_portable_fsync(tmp_path, monkeypatch):
+    import errno
+    from types import SimpleNamespace
+
+    path = _db(tmp_path / "generated.sqlite")
+    attempts = []
+
+    def unsupported(fd, operation):
+        raise OSError(errno.ENOTSUP, "not supported")
+
+    monkeypatch.setattr(sp, "fcntl", SimpleNamespace(F_FULLFSYNC=51, fcntl=unsupported))
+    monkeypatch.setattr(sp.os, "fsync", attempts.append)
+    sp._fsync_file(path)
+    assert len(attempts) == 1
+
+
+def test_failed_liveness_probe_does_not_authorize_cleanup(tmp_path, monkeypatch):
+    def denied(pid, signal):
+        raise PermissionError("cannot inspect another process")
+
+    canonical = tmp_path / "store.sqlite"
+    other = tmp_path / "store.sqlite.building-13579-journal"
+    other.write_bytes(b"pending")
+    unknown = tmp_path / "store.sqlite.building-13579.notes"
+    unknown.write_bytes(b"unrelated")
+    monkeypatch.setattr(sp.os, "kill", denied)
+    assert sp.sweep_abandoned_builds(canonical) == {13579}
+    assert other.read_bytes() == b"pending"
+    assert unknown.read_bytes() == b"unrelated"
+
+
+def test_cleanup_preserves_neighbour_with_repeated_build_suffix(tmp_path, monkeypatch):
+    def dead(pid, signal):
+        raise ProcessLookupError()
+
+    canonical = tmp_path / "store[1].sqlite"
+    pid = sp.os.getpid() + 1
+    other = tmp_path / f"{canonical.name}.building-notes.building-{pid}"
+    other.write_bytes(b"unrelated")
+    stale = tmp_path / f"{canonical.name}.building-{pid}-wal"
+    stale.write_bytes(b"stale")
+    monkeypatch.setattr(sp.os, "kill", dead)
+    assert sp.sweep_abandoned_builds(canonical) == set()
+    assert other.read_bytes() == b"unrelated"
+    assert not stale.exists()
+
+
+@pytest.mark.parametrize("which", ["live", "candidate"])
+def test_publication_refuses_late_sidecar(live, which):
+    from pathlib import Path
+
+    build = _db(sp.build_path_for(live), rows=(2,))
+    sidecar = Path((live if which == "live" else build) + "-wal")
+    with pytest.raises(sp.PublicationError, match="sidecar"):
+        sp.publish(build, live, before_replace=lambda: sidecar.symlink_to("missing"))
+    assert sidecar.is_symlink()
+    sidecar.unlink()
+    assert _rows(live) == [1]
+
+
+@pytest.mark.parametrize("change", ["swap", "writable"])
+def test_publication_rechecks_candidate_after_callback(live, tmp_path, change):
+    build = _db(sp.build_path_for(live), rows=(2,))
+
+    def disrupt():
+        if change == "swap":
+            other = _db(tmp_path / "other.sqlite", rows=(3,))
+            os.chmod(other, sp.PUBLISHED_MODE)
+            os.replace(other, build)
+        else:
+            os.chmod(build, 0o644)
+
+    with pytest.raises(sp.PublicationError, match="changed before publication"):
+        sp.publish(build, live, before_replace=disrupt)
+    assert _rows(live) == [1]
+
+
+def test_publication_does_not_chmod_an_alias(live, tmp_path):
+    other = _db(tmp_path / "other.sqlite", rows=(3,))
+    os.chmod(other, 0o600)
+    build = sp.build_path_for(live)
+    os.link(other, build)
+    with pytest.raises(sp.PublicationError, match="unshared"):
+        sp.publish(build, live)
+    assert stat.S_IMODE(os.stat(other).st_mode) == 0o600
+    assert _rows(live) == [1]

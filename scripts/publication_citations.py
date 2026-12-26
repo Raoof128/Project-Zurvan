@@ -22,8 +22,8 @@ def generate_citation_appendix(report: dict, evidence_pack: dict) -> list[dict]:
             
             appendix.append({
                 "evidence_id": ev_id,
-                "project": ev_item.get("project_name", "unknown"),
-                "relative_path": ev_item.get("path", "unknown"),
+                "project": ev_item.get("project_name", ev_item.get("project", "unknown")),
+                "relative_path": ev_item.get("path", ev_item.get("source_path", "unknown")),
                 "title": ev_item.get("title", ""),
                 "excerpt": ev_item.get("excerpt", "") or ev_item.get("content", "")[:200],
                 "content_hash": c_hash

@@ -236,3 +236,53 @@ def test_uninstall_waits_for_launchd_to_release_label(store, monkeypatch):
     worker._manage(store, True)
     assert actions == ["print", "bootout", "print", "print", "print", "bootstrap"]
     assert path.is_file()
+
+
+def test_retry_must_sync_visible_generation_before_reporting_success(store, monkeypatch):
+    """A successful rename makes the new inode visible even if directory sync failed."""
+    import errno
+
+    from scripts import sqlite_publish
+
+    worker.refresh(store)
+    # This edit only changes the graph, so no new search sync can mask the fault.
+    (store / "CHANGELOG.md").write_text("after rename")
+    calls = []
+    real_sync = sqlite_publish._fsync_dir
+
+    def fail_twice(directory):
+        calls.append(Path(directory))
+        if len(calls) <= 2:
+            raise OSError(errno.EIO, "unusable directory")
+        real_sync(directory)
+
+    monkeypatch.setattr(sqlite_publish, "_fsync_dir", fail_twice)
+    with pytest.raises(OSError):
+        worker.refresh(store)
+    db = store / "data/graph.sqlite"
+    inode = db.stat().st_ino
+    assert worker.status(store)["revision_pending"]
+    with pytest.raises(OSError):
+        worker.refresh(store)
+    assert worker.status(store)["revision_pending"]
+    result = worker.refresh(store)
+    assert result["graph"] is result["search"] is None
+    assert result["state"] == "current"
+    assert not worker.status(store)["revision_pending"]
+    assert calls == [store / "data"] * 3
+    assert db.stat().st_ino == inode
+
+
+@pytest.mark.parametrize("name", ["search.sqlite-journal", "graph.sqlite-wal"])
+def test_unchanged_refresh_refuses_dangling_sidecars(store, name):
+    from scripts import sqlite_publish
+
+    worker.refresh(store)
+    sidecar = store / "data" / name
+    sidecar.symlink_to(store / "missing")
+    with pytest.raises(sqlite_publish.PublicationError, match="sidecar"):
+        worker.refresh(store)
+    assert sidecar.is_symlink()
+    assert worker.status(store)["revision_pending"]
+    sidecar.unlink()
+    assert worker.refresh(store)["state"] == "current"

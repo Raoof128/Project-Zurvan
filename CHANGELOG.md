@@ -1,5 +1,192 @@
 ## Change Log
 
+### 2026-12-27d (Australia/Sydney) — Concurrent Mac searches and planner startup
+
+Raouf:
+- **Scope** — Measure 16 simultaneous first searches after replacement and reduce repeated work without changing ranks or publication policy.
+- **Summary** — Batch Mac file timestamps, coordinate keyword warmup and stop reading large pages after a complete frontmatter header. Offer identical in-flight scans and prepared common terms as separate options.
+- **Files** — Rust reader, CLI and dependency lock, Python direct resolver, managed-edit harness, regressions, operations guide, measurement report, roadmap, plan and receipts.
+- **Verification** — With 16 simultaneous readers the first-call p95 was 550 ms for identical requests. Distinct requests missed the one-second target with two Rayon workers per client. Both runs on the generated MiniLM index matched 12/12 top results. The [study](docs/audits/2026-12-27-concurrent-search.md) identifies the builds, preparation overhead and stopped trials.
+- **Follow-ups** — Keep the active reader and ranking. Check independent application loads and cold storage before promotion. Obtain the sanitized failure stage from the operator before any further protected evaluation.
+
+#### Fixed-index retrieval check
+
+We compared the preceding local implementation with the updated resolver
+using `python -m scripts.eval_search --hybrid --json --index INDEX --gold GOLD`.
+Both used one VERIFIED, EXTERNAL_OBSERVED measurement snapshot of generated
+revision 1, manifest
+`46a7699a1ed24fce19229a0e8a3b93cd2f80ad719fc76e06c9c69f7283f591b4`.
+Its 18 chunks from 12 sources used local SentenceTransformers
+all-MiniLM-L6-v2 at 384 dimensions.
+
+| Implementation | Top 1 | Top 3 | MRR |
+|---|---:|---:|---:|
+| Before | 12/12 | 12/12 | 1.000 |
+| After | 12/12 | 12/12 | 1.000 |
+
+Both ordered result digests were
+`131478422bd279a9686de4149928313d8627a686a1d5f97edaea4e9081b8d8d0`.
+This Python check does not exercise the native reader. The
+[native comparison](docs/audits/2026-12-27-concurrent-search.md) uses
+complete protocol responses and separate SQLite score checks. No frozen
+research records changed.
+
+### 2026-12-27c (Australia/Sydney) — Source scans, reader timing and recovery
+
+Raouf:
+- **Scope** — Finish the refresh, concurrent reader, protected adapter and evidence checks. Complete both document export paths.
+- **Summary** — Check file types during the strict walk and again on open. Preserve source hashes, reject late publication changes and retry failed directory sync. Handle oversized decision names. Read one initial vector block on macOS and use smaller reads after repeated stalls. Add local PDF and editable Word export.
+- **Files** — Inventory, refresh worker, SQLite publisher, resolver, publication helpers, Rust vectors, synthetic studies, tests, guides, receipts and archive.
+- **Verification** — Five pairs on 10,009 pages reduced median inventory time from 1.84 to 1.02 s with identical ordered fingerprints. All seven [refresh patterns](docs/audits/2026-12-27-reader-and-recovery.md) passed. The candidate matched 2,520 responses after managed edits. Compact references covered 42/42 [fresh evidence targets](docs/evaluation/2026-12-27-z4-fresh-evidence.md) at tight budgets. Rust passed 174 tests. Both document formats reopened with citations.
+- **Follow-ups** — Keep the installed server and ranking. At scale 16 readers missed the one-second target. Cold storage and power loss remain unverified. Obtain the protected failure stage before another evaluation.
+
+#### Paired retrieval on the new inventory
+
+The strict scan changes how files are opened. It preserves ordered names,
+mode, nanosecond modification time and SHA-256 over every byte. The
+[reviewed transition](scripts/refresh_compatibility.py) permits three known
+builder identities to advance to this exact implementation. A different
+schema, scope, embedding identity, ledger lineage or unrecognized contract
+still forces the normal fallback or refusal.
+
+We ran `scripts.eval_search --hybrid --json --index INDEX --gold GOLD`
+against verified measurement snapshots of the same generated 12-question
+set. The initial fixed-index comparison of the previous working tree and
+planner correction used revision 1, manifest
+`46a7699a1ed24fce19229a0e8a3b93cd2f80ad719fc76e06c9c69f7283f591b4`.
+A separate APFS clone acquired new inodes. The original revision check
+refused that input before scoring. We checked the page and question bytes,
+recorded the clone at its own revision 2 and compared both builders there.
+The revision 2 manifest was
+`5e8810e5f10bf60c5e8c314fae46bbebec1a8c86b783b661313132938594f966`.
+All captures were VERIFIED, EXTERNAL_OBSERVED. The 18 chunks from 12
+sources used local SentenceTransformers all-MiniLM-L6-v2, 384 dimensions.
+The chunk ID set digest was
+`3f37482a14bd8e780aa1832686420f7eafd81cea30a9a63ccecea5a42d035436`.
+
+| Build | Revision | Top 1 | Top 3 | MRR |
+|---|---:|---:|---:|---:|
+| Before and after resolver fix, same index | 1 | 12/12 | 12/12 | 1.000 |
+| Prior builder `de2a0799` | 2 | 12/12 | 12/12 | 1.000 |
+| Updated builder `b3a0da31` | 2 | 12/12 | 12/12 | 1.000 |
+
+All four result digests matched
+`131478422bd279a9686de4149928313d8627a686a1d5f97edaea4e9081b8d8d0`.
+The updated builder reused 18/18 embeddings. This small development set
+cannot decide promotion. The [reader study](docs/audits/2026-12-27-reader-and-recovery.md)
+reports the launch regression and the stopped trials. Neither the
+protected suite nor its reserve was run again.
+
+### 2026-12-27b (Australia/Sydney) — Faster writes, rebuilds and action audit
+
+Raouf:
+- **Scope** — Audit CLI and MCP actions. Reduce startup, add, ingest, rebuild, archive and read times. Check ranking, evidence coverage and safe recovery.
+- **Summary** — Load the selected CLI family, reuse the launcher interpreter, speed up manifest and claim reads and retain verified leading chunks. Build full-text postings in one pass on fresh indexes and reuse a single read transaction. Fix private navigation, report review and snapshot restore. Stage a reader with a smaller macOS buffer, compact row lookup and generation-specific posting lists. Allow pack-local citation IDs behind `--compact-ids`.
+- **Files** — Launcher, CLI, managed writes, builders, Rust reader, compiler, snapshot and publication helpers, isolated studies, tests, guides, receipts and agent archive.
+- **Verification** — Four paired appends cut median publication from 13.74 s to 2.71 s with identical ordered chunk and embedding digests. The [audit](docs/audits/2026-12-27-action-audit.md) covers 122 CLI paths. The final builder cut the append median from 2.38 s to 0.90 s in four new pairs under lighter load. All 130 focused search tests and 80 writer, navigation, snapshot and restore checks passed. Each MCP protocol had 174 passes, two expected differences and no failures. Both completed 300-pair reader comparisons returned matching answers.
+- **Follow-ups** — Keep the active server and default ranking. Investigate the sealed adapter failure before spending another evaluation. Qualify large concurrent reads, recovery and tight-budget coverage on fresh inputs.
+
+See the [action audit](docs/audits/2026-12-27-action-audit.md) for coverage of the 122 CLI paths, write and ingestion timings, additional safety checks and remaining limitations.
+
+#### Incremental publication
+
+The builder compares a changed page of at least 64 stored chunks with the prior rows in source order. A matching ID, heading, body and content hash retain that row. It reindexes from the first difference and ignores duplicates under the same policy as insertion. Only the two reviewed prior fingerprints qualify for forward migration to the current format-preserving builder. Unknown contracts and invalid inventories still require reconstruction. All writes happen on a private build, with a foreign-key check, exact row mapping, rank-1 FTS check, source counts, full SQLite and vector checks before publication.
+
+On a generated 14,023-chunk store, appending one section to a 7,623-chunk log retained 7,623 rows and computed one vector. Four alternating pairs used separate APFS clones of the same prior index. The timer includes validation, cache preparation and promotion and excludes input capture. The mock vectors measure builder work only. The two outputs had matching ordered chunk and vector digest `e15e7e6463c2e0bea0e4a2d5c73d1dc256db40d0ee433f7f1710d42cacf660ac`. The revision 3 manifest was `87d2e9ca09e179e8629a76333d95fc2168a18ca0c604c8c31b1ec6aeba12a8dc`.
+
+| Incremental builder | Pair 1 | Pair 2 | Pair 3 | Pair 4 | Median |
+|---|---:|---:|---:|---:|---:|
+| Previous (s) | 14.83 | 15.89 | 5.99 | 12.66 | 13.74 |
+| With prefix retention (s) | 2.91 | 2.52 | 2.38 | 4.41 | 2.71 |
+
+One additional pair used 16,776 generated pages, a short append and 496,351 final chunks. The revision 3 manifest was `da1f8c9f87528965f6d264e412b6eca3844eea4178e8c539185ed56384c75d84`. The updated builder ran first and took 431.13 s. The previous builder ran second and took 1,489.85 s. Both reused 496,350 vectors and computed one. Ordered rows (row ID, ID, path, heading, text and hash) had matching digest `993e03a83f8a48e994c204add4c858f57098e7c4501ebe83f6cc2d76af31980e`. Vector payloads including IDs and row maps, excluding the generation-specific 128-byte header, had matching digest `a0b9be118b1af52870132169658946bb45eafc010341bf133f3a4c7a9daea382`. One pair with concurrent tests, compilation and heavy memory pressure cannot establish a reliable speedup.
+
+#### Full rebuilds and final append check
+
+Full builds now insert the content and embeddings before issuing FTS5’s
+`rebuild` command on the private database. The old index stays in one
+read transaction during reuse. Incremental changes still edit individual
+postings. The 64 MiB write-cache ceiling applies to patches only.
+[Regression tests](tests/test_incremental_search.py) compare exact BM25
+scores across commit boundaries and delete previously bulk-loaded rows.
+
+On the same revision 3 append fixture described above, the first cache
+change alone regressed in four alternating pairs. Full reconstruction
+with 14,023 reused vectors took 1.35 s at the median against 1.15 s
+originally. With all vectors computed it took 3.24 s against 2.67 s.
+The Python suite overlapped that trial. We kept it and ran two separate
+six-round comparisons with all permutations of three builds. Times
+below are median wall seconds, including validation, cache preparation
+and publication, excluding input capture.
+
+| Six rounds per comparison | Reuse 14,023, compute 1 | Compute all 14,024 |
+|---|---:|---:|
+| First comparison, original | 0.944 | 1.909 |
+| First comparison, cache change | 1.014 | 1.910 |
+| First comparison, bulk FTS and prior read transaction | 0.786 | 1.893 |
+| Second comparison, original | 0.983 | 2.045 |
+| Second comparison, prior read transaction and per-row FTS | 0.861 | 2.020 |
+| Second comparison, bulk FTS and prior read transaction | 0.838 | 1.905 |
+
+All 88 full builds returned the ordered chunk and vector digest above
+and matched the new keyword. Reuse improved in both comparisons. Fresh
+builds were close in the first. The mock provider excludes model costs.
+These small trials cannot predict a production full rebuild.
+
+Finally, four new alternating pairs repeated the original log append
+with the complete changes under lighter load. The original took
+2.410, 2.655, 2.351 and 2.216 s. The final builder took 0.833, 1.248,
+0.946 and 0.852 s. Median publication fell from 2.381 to 0.899 s.
+Each build reused 14,023 vectors and computed one. The two final
+ordered digests matched the original study.
+
+#### Before and after hybrid search
+
+Ran `python -m scripts.eval_search --hybrid --json --index <snapshot>/search.sqlite --gold <generated-gold>` before and after the builder changes. Both trees read the same verified [generated fixture](scripts/mcp_planner_parity.py) with 12 questions, 12 sources and 18 chunks in `sentence_transformers/all-MiniLM-L6-v2/384`. The snapshot was revision 1, `EXTERNAL_OBSERVED`, manifest `46a7699a1ed24fce19229a0e8a3b93cd2f80ad719fc76e06c9c69f7283f591b4`.
+
+| Ordinary hybrid search | Top 1 | Top 3 | MRR | Failures |
+|---|---:|---:|---:|---:|
+| Previous builder | 12/12 | 12/12 | 1.0 | 0 |
+| Prefix-preserving builder | 12/12 | 12/12 | 1.0 | 0 |
+
+A further comparison rebuilt independent indexes from this same revision with the original and final builders, then ran the same command on each verified snapshot. All four runs returned digest `131478422bd279a9686de4149928313d8627a686a1d5f97edaea4e9081b8d8d0`. This checks compatibility. See the [reader measurements](docs/superpowers/plans/2026-12-15-refresh-and-first-search.md#reader-and-builder-qualification-27-december-2026) for the latency results and limits.
+
+#### Ranking and evidence
+
+The declared Z3b holdout attempt returned `CANDIDATE_FAILED`. The broker charged one attempt, leaving five. There was no quality verdict or reserve run. The subsequent status showed a matching corpus, valid manifest and zero open incidents. The public result does not identify the failing stage. A generated 160-call adapter replay succeeded. Preserve the failed outcome and have the operator inspect the failure stage before deciding on another attempt.
+
+On the [24-question synthetic comparison](docs/evaluation/2026-12-27-z3b-source-ranking.md), first-place hits moved from 15 to 16. Two technical queries regressed. The [evidence study](docs/evaluation/2026-12-27-z4-context-quality.md) missed the declared gate with full IDs. Using short references within each pack raised complete coverage from 15 to 23 questions at tight budgets. Planner order also reached 23 with short IDs. Both covered all 24 with larger budgets. Reusing these questions cannot establish generalization. Both features remain opt-in.
+
+### 2026-12-27 (Australia/Sydney) — Planned MCP search and local evidence compilation
+
+Raouf:
+- **Scope** — Continue Package D reader qualification, add the opt-in Z3b planner to both MCP servers and deliver the first single-store Z4 compiler.
+- **Summary** — The planner reports how it resolved a query and keeps ordinary hybrid search unchanged. The compiler checks each structured page against the authorized ledger revision, rechecks the original quotes and measures the full evidence string with a local tokenizer. A paired reader benchmark exercises managed edits through both publications. The release candidate remains separate from the active server.
+- **Files** — Python and Rust MCP readers, resolver, compiler, CLI, parity and reader benchmarks, tests, shared skill, guides, roadmap, status receipts and agent archive.
+- **Verification** — Across three isolated checkouts, 4,493 Python tests passed, 10 skipped and none failed. Rust passed all 170 tests including opt-in cases. The two protocols and two servers passed 128 planned searches per embedding provider. The local development check verified 98 citations and retained all 11 eligible expected sources.
+- **Follow-ups** — Keep the current scorer and server. Qualify concurrent first searches and recovery on representative hardware, then test the planner and evidence packs on independent questions before considering promotion.
+
+#### Retrieval and evidence checks
+
+Ran `python -m scripts.eval_search --hybrid --json --index <snapshot>/search.sqlite --gold <generated-gold>` on both trees using the same verified measurement snapshot. The [synthetic fixture](scripts/mcp_planner_parity.py) has 12 developer-authored questions, 12 sources and 18 chunks. Its embedding space is `sentence_transformers/all-MiniLM-L6-v2/384`. Revision 1 has atomicity `EXTERNAL_OBSERVED` and manifest `3f561efb0af56141003f1749ca3f49724d3a5c6168e602783d6c540e9529b266`.
+
+| Hybrid search | Top 1 | Top 3 | MRR | Failures |
+|---|---:|---:|---:|---:|
+| Before, `5e2ef9a` | 12/12 | 12/12 | 1.0 | 0 |
+| After, ordinary hybrid | 12/12 | 12/12 | 1.0 | 0 |
+
+Both runs produced digest `131478422bd279a9686de4149928313d8627a686a1d5f97edaea4e9081b8d8d0`. This checks compatibility only. The [planner comparison](docs/TESTING.md#planned-search-and-evidence-packs) exercises both protocols on Python and Rust with generated vectors and offline MiniLM. Each combination passed 32 cases including rejection of a conflicting mode. The general MCP comparison recorded 174 matches, two expected evaluation differences and zero failures per protocol. Both end-to-end checks passed.
+
+The [evidence compiler](docs/context-compiler.md) retained the expected source on 11/11 ordinary questions. The twelfth question targeted a hand-written claim without a ledger record. The check required its exclusion in advance. All 98 emitted spans matched the original file digest, offset and text. Independent Qwen3-4B token counts ranged from 994 to 1,588 against a 4,096 token cap. Separate lifecycle tests cover supersession, retraction, stale indexes, swapped pages and out-of-scope claims. No sealed questions were consumed.
+
+The first full pass exposed an outdated comparison binary, a graph test that depended on an existing store and an outdated claim-writer inventory. The final runs used the matching release, a disposable graph and explicit inventory entries for the read-only compiler and fixture generator. Three new regression cases failed before ledger binding and passed afterwards. The Rust cache integration tests required the project Python interpreter. The complete rerun and strict Clippy check passed.
+
+#### Release decision
+
+The [reader experiment](docs/superpowers/plans/2026-12-15-refresh-and-first-search.md#reader-follow-up-27-december-2026) matched responses but regressed warm p95 from 82.14 to 84.60 ms. With 16 readers the slowest experimental first query took 3.29 seconds over four replacement groups, above the one-second target. The experimental scoring loop stayed out of the release. A separate generated store exercised the paired edit harness with four readers per binary.
+
+The staged Rust binary passed its diagnostic on a disposable MiniLM store. The personal Codex and Claude Code skill copies match the reviewed text. No running client was redirected. A renewed sealed comparison, representative transport and storage tests, and broader evidence quality evaluation remain open.
+
 ### 2026-12-20i (Australia/Sydney) — MCP documentation and client instructions
 
 Raouf:

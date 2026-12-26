@@ -31,6 +31,10 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         "build-cache" => {
+            let prepare = std::env::var("ZURVAN_PREPARE_POSTINGS").as_deref() == Ok("1");
+            if prepare {
+                zurvan_mcp::search::check_postings_destination(&cfg).map_err(anyhow::Error::msg)?;
+            }
             let meta = zurvan_mcp::store::MetaCache::default().index(&cfg).map_err(anyhow::Error::msg)?;
             let t = std::time::Instant::now();
             // The store's cache only: a fallback build would "succeed" where
@@ -41,6 +45,10 @@ async fn main() -> anyhow::Result<()> {
                 .map_err(anyhow::Error::msg)?;
             let path = cfg.cache_dir.join(format!("vectors-{}.zvec", cache.key()));
             let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            if prepare {
+                let n = zurvan_mcp::search::prepare_common_terms(&cfg, &meta).map_err(anyhow::Error::msg)?;
+                eprintln!("prepared {n} common FTS terms");
+            }
             println!(
                 "vector cache ready: {} rows × {} dims, {} bytes, {:.2} s\n{}",
                 cache.rows(),

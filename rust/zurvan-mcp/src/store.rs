@@ -154,6 +154,8 @@ pub struct MetaCache {
     index: Mutex<Option<Arc<IndexMeta>>>,
     graph: Mutex<Option<Arc<GraphMeta>>>,
     computations: AtomicUsize,
+    #[cfg(target_os = "macos")]
+    pub(crate) warming: Mutex<()>,
     /// Freshness verdict and when it was taken (status.rs, 5 s reuse).
     /// Keyed by the index file's generation: a promote invalidates it at once.
     pub(crate) freshness: Mutex<Option<(std::time::Instant, Option<Generation>, crate::status::Freshness)>>,

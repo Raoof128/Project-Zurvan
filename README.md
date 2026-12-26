@@ -23,7 +23,8 @@ This README describes the feature set up to Phase 18. Later work is recorded in 
 - **[Automatic refresh after log edits](docs/TESTING.md#automatic-refresh-after-log-edits)** with `zurvan refresh watch`. Run `zurvan refresh once` for one reconciliation or `zurvan refresh status` to inspect the last result.
 - **Opt-in [incremental search refresh](docs/TESTING.md#incremental-search-refresh)** with `zurvan index search --incremental --prepare-cache`. The first build seeds the inventory. Subsequent small edits update a private database copy before publication.
 - **Two local MCP servers.** The [Rust server](docs/mcp/rust-server.md) and Python reference expose the same 20 tools. Both support bounded page reads and report tool failures through `isError`.
-- **Evaluation and routing.** The December 17 sealed test did not meet the declared improvement threshold. The December 19 hash-prefix change applies to Python's opt-in `zurvan search "identifier" --plan`. Default retrieval is unchanged.
+- **Evaluation and routing.** The December 17 sealed test did not meet the declared improvement threshold. Use `zurvan search "identifier" --plan` or, on servers advertising it, [MCP planned search](docs/API.md#planned-search) for exact identifiers, paths and hash prefixes. Both are opt-in. Default retrieval is unchanged.
+- **[Cited evidence packs](docs/context-compiler.md)** with `zurvan evidence compile`. Set the target tokenizer and token budget to collect source spans and current claim evidence for a reasoning request.
 - **Agent instructions.** [Install the shared Zurvan skill](docs/SETUP.md#install-the-zurvan-skill) for Codex and Claude Code. Server configuration is separate.
 
 Known limits:

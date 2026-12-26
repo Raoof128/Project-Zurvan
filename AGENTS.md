@@ -77,23 +77,23 @@ See `CLAUDE.md` for the agent quickstart (commands, layout).
 
 ## Change Entries
 
-### 2026-12-20i (Australia/Sydney) — MCP documentation and client instructions
+### 2026-12-27d (Australia/Sydney) — Concurrent Mac searches and planner startup
 
 Raouf:
-- **Scope** — Check the repository guides against the updated MCP servers and shared skill.
-- **Summary** — Explain page continuation, explicit tool errors, store selection, the claim reader and safe recovery after a write timeout. Correct the Codex quoting guidance and the shared startup text about edits to existing records.
-- **Files** — README, API, architecture, environment, setup, testing, MCP guides, shared server instructions and project logs.
-- **Verification** — Checked 133 documentation files. Both protocol versions produced 175 matching cases and two expected evaluation differences per version. The live guides passed the local link and CLI checks.
-- **Follow-ups** — Rebuild Rust when editing the embedded instructions and reconnect clients after upgrading.
+- **Scope** — Measure 16 simultaneous first searches after replacement and reduce repeated work without changing ranks or publication policy.
+- **Summary** — Batch Mac file timestamps, coordinate keyword warmup and stop reading large pages after a complete frontmatter header. Offer identical in-flight scans and prepared common terms as separate options.
+- **Files** — Rust reader, CLI and dependency lock, Python direct resolver, managed-edit harness, regressions, operations guide, measurement report, roadmap, plan and receipts.
+- **Verification** — With 16 simultaneous readers the first-call p95 was 550 ms for identical requests. Distinct requests missed the one-second target with two Rayon workers per client. Both runs on the generated MiniLM index matched 12/12 top results. The [study](docs/audits/2026-12-27-concurrent-search.md) identifies the builds, preparation overhead and stopped trials.
+- **Follow-ups** — Keep the active reader and ranking. Check independent application loads and cold storage before promotion. Obtain the sanitized failure stage from the operator before any further protected evaluation.
 
-### 2026-12-20h (Australia/Sydney) — Zurvan skill for Codex and Claude Code
+### 2026-12-27c (Australia/Sydney) — Source scans, reader timing and recovery
 
 Raouf:
-- **Scope** — Bring the shared skill and both personal installations up to date with the MCP reader.
-- **Summary** — Document character offsets, explicit error flags, selected indexes, model startup, safe handling of timed-out writes and the scope of the Python evaluation tools.
-- **Files** — Shared Zurvan skill, agent instructions, change log and agent archive.
-- **Verification** — Both clients discovered the skill outside the checkout. The installed files matched the reviewed source. All 20 tool names and 11 referenced paths were checked. All 45 selected MCP tests passed.
-- **Follow-ups** — Use a fresh session if a client still has the previous instructions in context.
+- **Scope** — Finish the refresh, concurrent reader, protected adapter and evidence checks. Complete both document export paths.
+- **Summary** — Check file types during the strict walk and again on open. Preserve source hashes, reject late publication changes and retry failed directory sync. Handle oversized decision names. Read one initial vector block on macOS and use smaller reads after repeated stalls. Add local PDF and editable Word export.
+- **Files** — Inventory, refresh worker, SQLite publisher, resolver, publication helpers, Rust vectors, synthetic studies, tests, guides, receipts and archive.
+- **Verification** — Five pairs on 10,009 pages reduced median inventory time from 1.84 to 1.02 s with identical ordered fingerprints. All seven [refresh patterns](docs/audits/2026-12-27-reader-and-recovery.md) passed. The candidate matched 2,520 responses after managed edits. Compact references covered 42/42 [fresh evidence targets](docs/evaluation/2026-12-27-z4-fresh-evidence.md) at tight budgets. Rust passed 174 tests. Both document formats reopened with citations.
+- **Follow-ups** — Keep the installed server and ranking. At scale 16 readers missed the one-second target. Cold storage and power loss remain unverified. Obtain the protected failure stage before another evaluation.
 
 Newest first. Entries older than the most recent two are archived **verbatim** in
 [docs/agents-history.md](docs/agents-history.md); append new entries here per the change protocol.

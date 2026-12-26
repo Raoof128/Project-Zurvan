@@ -23,6 +23,16 @@ Each write gets 120 seconds and each evaluation gets 1,800 seconds. Termination
 allows five more seconds for the process to exit. Replies are capped at 16 MiB.
 After a write timeout, check the ledger and the destination before retrying.
 
+## Opt-in planner
+
+On builds that list the argument, `zurvan_search` accepts [`plan=true`](../API.md#planned-search).
+The Rust router, resolver and exact lanes run locally. A generation change
+between hybrid hydration and exact lookup causes a bounded retry. Keep
+`--path-index` on prepared indexes for frequent path queries. Default search,
+orientation and context keep their existing behavior. The
+[planner comparison](../TESTING.md#planned-search-and-evidence-packs)
+uses disposable data and exercises both protocol versions.
+
 ## Build
 
 ```bash
@@ -134,13 +144,22 @@ Paste the printed Python entry back and restart the client.
   generation and keeps up to four read-only, memory-mapped connections.
   Each range uses table-wide BM25 statistics. The server normalizes across
   all matches and maps weights to the current generation's vector rows.
+  The candidate limits partitions to available workers. A generation may
+  retain two compressed, high-frequency term posting lists. On eligible
+  short queries it asks SQLite to rescore all rows matching any other
+  term, including overlaps. The cache holds no query text or final results.
+  A generation change drops the old pool. The [reader study](../superpowers/plans/2026-12-15-refresh-and-first-search.md#reader-and-builder-qualification-27-december-2026)
+  records the latency limits.
 - **First scan.** Opening a generation now validates the file and loads the row map.
   The first query computes dot products and lengths together in blocks of 1,024.
   Concurrent queries share initialized lengths through a per-block `OnceLock`.
-  On macOS the initial 384-dimensional scan uses at most 1.5 MiB per active
-  worker for a positional read from the same leased file. A short read falls
-  back to its mapping. The first mapped pass can add latency to the next query.
-  Measure at least three calls after replacement.
+  On macOS the candidate reads one 384-dimensional block at a time from
+  the same leased file, up to 1.5 MiB per active worker. Later scans
+  normally use the mapping. Two mapped blocks taking at least 4 ms each
+  switch the remaining work on that request to 192 KiB positional reads.
+  A short read falls back to the mapping. Measure at least three calls
+  after replacement. The [latest study](../audits/2026-12-27-reader-and-recovery.md)
+  explains the memory and latency limits.
 - **Hybrid scoring.** Keyword matching and exact cosine scoring overlap.
   The two score arrays are local to one request and require up to 16 bytes
   per vector in addition to match lists and selection buffers. If a claim is
@@ -189,6 +208,46 @@ Paste the printed Python entry back and restart the client.
   `0`); `ZURVAN_MCP_ALLOW_RAW_READ`; `ZURVAN_PYTHON` (write bridge);
   `ZURVAN_CODE_ROOT` (where `scripts/` lives, default: the checkout the binary
   was built from); `ZURVAN_MODEL_DIR`; `ZURVAN_MCP_STAMP`.
+
+### Optional macOS concurrency settings
+
+Use the same local executable for preparation and serving. For an
+existing private development store with a prepared search index, these
+commands enable both options. Set `READER` to the release binary and
+`STORE` to that store's absolute root. Leave `ZURVAN_SEARCH_DB` unset.
+
+```bash
+ZURVAN_PREPARE_POSTINGS=1 "$READER" --root "$STORE" build-cache
+ZURVAN_MCP_JOIN_SCANS=1 ZURVAN_MCP_READONLY=1 ZURVAN_MCP_ALLOW_RAW_READ=0 \
+  "$READER" --root "$STORE" serve
+```
+
+- Preparation is optional. It writes `data/cache/common-terms.zfts` by
+  atomic replacement. It selects vocabulary from the index alone. The
+  postings shortcut requires the same database generation and executable.
+  A rebuild or binary replacement invalidates it. Ordinary SQLite queries
+  still work when the cache is absent. Keep the overhead out of automatic
+  publication unless measurements justify it.
+- Joining is optional and independent of preparation. It requires the
+  standard database, a private 0700 cache, and a local socket path shorter
+  than 104 bytes. A busy reader accepts up to 64 peers from the same user
+  and executable path. The private user account is the trust boundary.
+  The socket carries a 32-byte request digest and up to 50 row numbers
+  with scores. It closes when scoring finishes. The 0600 lock file
+  remains empty between requests. The directory contains private data.
+- Each client checks visibility and hydrates its own results. A different
+  request, protocol failure or two-second timeout uses local scoring.
+  Remove the environment flag to disable joining. The normal keyword
+  cache and vector preparation commands are unchanged.
+
+See [the concurrent search study](../audits/2026-12-27-concurrent-search.md)
+for the measurement limits. The installed server has separate release gates.
+
+For stores with at least 8,192 embeddings, opted-in readers also start
+the ordinary freshness check while scoring a newly opened generation.
+They leave the secondary keyword cache unopened until a keyword request.
+The first such request can therefore take longer. The stamp still checks
+its own generation and the usual five-second freshness limit.
 
 ## Measured (2026-10-19, live store, index rev 745, 303,080 chunks)
 

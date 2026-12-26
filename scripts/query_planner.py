@@ -10,9 +10,8 @@ from __future__ import annotations
 import sqlite3
 import time
 from dataclasses import dataclass
-from pathlib import Path
 
-from scripts.direct_resolver import Resolution, resolve
+from scripts.direct_resolver import Resolution, decision_exists, resolve
 from scripts.embed import EmbeddingSpaceMismatch, EmbeddingUnavailable
 from scripts.claim_visibility import NONCURRENT, page_is_hidden
 from scripts.exact_lane import (LaneUnavailable, hash_prefix_hits, page_chunks, path_hits,
@@ -84,8 +83,7 @@ def plan_search(ctx, query: str, *, view, limit: int = 10, intent: str | None = 
                           f"{intent}: {UNSUPPORTED_INTENTS[intent]}")
 
     t = time.perf_counter()
-    decisions = Path(view.root) / "wiki" / "decisions"
-    r = route(query, decision_exists=lambda slug: (decisions / f"{slug}.md").is_file())
+    r = route(query, decision_exists=lambda slug: decision_exists(view, slug))
     timings["route"] = _ms(t)
 
     if r.query_class == "semantic":

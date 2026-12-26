@@ -329,7 +329,10 @@ def add(text, source, evidence, *, confidence, basis=(), tags=(), valid_from=Non
                        location_hint=location_hint, status=status,
                        extra_evidence=extra_evidence, unanchored=_unanchored,
                        normalised=_normalised, triple=triple, region=region)
-    _write_pages(root, claim_id)
+    # A new assertion has no supersession links. Editing or superseding a
+    # claim still needs the related states in _write_pages for its citations.
+    from scripts import claim_pages
+    claim_pages.write_page(claim_id, root, force=True, now=current(root, claim_id=claim_id))
     return claim_id
 
 
@@ -560,19 +563,27 @@ def _state(conn, row, rows_by_claim) -> ClaimState:
                       **dict(zip(("subject", "predicate", "object"), _spo_values(conn, row))))
 
 
-def _belief(root, vis, upto) -> dict:
+def _belief(root, vis, upto, *, only_claim=None) -> dict:
     conn = _connect_ro(root)
     if conn is None:
         return {}
     try:
-        return _belief_conn(conn, vis, upto)
+        return _belief_conn(conn, vis, upto, only_claim=only_claim)
     finally:
         conn.close()
 
 
-def _belief_conn(conn, vis, upto) -> dict:
+def _belief_conn(conn, vis, upto, *, only_claim=None) -> dict:
+    # Select the claim, never just its latest row. A newer mutation can be
+    # invisible and a visible revision can inherit evidence from older ones.
+    if only_claim is None:
+        revisions = conn.execute("SELECT * FROM revisions ORDER BY claim_id, rev")
+    else:
+        revisions = conn.execute(
+            "SELECT * FROM revisions WHERE claim_id = ? ORDER BY rev", (only_claim,)
+        )
     by_claim = {}
-    for r in conn.execute("SELECT * FROM revisions ORDER BY claim_id, rev"):
+    for r in revisions:
         b = vis.get(r["mutation_id"])
         if b is not None and b <= upto:
             by_claim.setdefault(r["claim_id"], []).append(r)
@@ -585,8 +596,9 @@ def _belief_conn(conn, vis, upto) -> dict:
     return out
 
 
-def current(root=None) -> dict:
-    return _belief(root, _visible_map(root), float("inf"))
+def current(root=None, *, claim_id: str | None = None) -> dict:
+    """Visible ledger states, optionally restricted to one exact claim ID."""
+    return _belief(root, _visible_map(root), float("inf"), only_claim=claim_id)
 
 
 def _first_belief(root, vis):

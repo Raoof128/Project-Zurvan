@@ -1,6 +1,7 @@
 import os
 from scripts.claim_visibility import page_is_hidden
 import glob
+import stat
 import hashlib
 from datetime import datetime
 from pathlib import Path
@@ -159,10 +160,14 @@ def _strict_markdown_files(directory: Path):
             raise ValueError("refusing a symlinked input subtree")
         for name in files:
             if name.endswith(".md") and not name.startswith("."):
-                path = Path(parent) / name
-                if path.is_symlink() or not path.is_file():
+                path = os.path.join(parent, name)
+                try:
+                    mode = os.lstat(path).st_mode
+                except (FileNotFoundError, NotADirectoryError) as exc:
+                    raise ValueError("expected a regular Markdown input") from exc
+                if not stat.S_ISREG(mode):
                     raise ValueError("expected a regular Markdown input")
-                yield str(path)
+                yield path
 
 
 def scan_markdown_files(root: Path | str | None = None, *, strict: bool = False):
@@ -177,6 +182,7 @@ def scan_markdown_files(root: Path | str | None = None, *, strict: bool = False)
     excluded for the same reason: see ``EXCLUDED_PATH_PREFIXES``.
     """
     base = Path(root) if root is not None else PROJECT_ROOT
+    prefix = os.path.join(base, "") if strict and base.is_absolute() else None
     excluded_dirs = {"raw", "traces"}
     files = []
     for directory in ["wiki", "docs"]:
@@ -185,7 +191,8 @@ def scan_markdown_files(root: Path | str | None = None, *, strict: bool = False)
             paths = (_strict_markdown_files(dir_path) if strict else
                      glob.glob(str(dir_path / "**" / "*.md"), recursive=True))
             for filepath in paths:
-                rel = os.path.relpath(filepath, base)
+                rel = (filepath[len(prefix):] if prefix and filepath.startswith(prefix)
+                       else os.path.relpath(filepath, base))
                 if excluded_dirs.intersection(rel.split(os.sep)):
                     continue
                 posix = rel.replace(os.sep, "/")

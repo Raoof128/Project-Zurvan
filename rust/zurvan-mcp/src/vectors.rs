@@ -29,6 +29,9 @@ const HEADER: usize = 128;
 const ID_BYTES: usize = 64;
 const BLOCK_ROWS: usize = 8192;
 const SCAN_ROWS: usize = 1024;
+// For evicted mappings fall back to small positional reads. Initial
+// scans read one whole norm block to amortize syscall and page costs.
+const READ_ROWS: usize = 128;
 /// Keyword's share of the fused score (hybrid_search.KEYWORD_WEIGHT).
 pub const KEYWORD_WEIGHT: f64 = 0.2;
 
@@ -187,6 +190,82 @@ pub struct Ranked {
     pub keyword: f64,
 }
 
+/// FTS5 reports chunks.rowid, but the matrix is in embeddings.rowid order.
+/// A single deletion can shift the entire suffix. Verify the identity once
+/// on open, otherwise use a bounded direct map for an ordinary edited store.
+/// A remote outlier in the rowids must never dictate an allocation size.
+enum RowMap {
+    Identity(u32),
+    Dense { first: i64, rows: Box<[u32]> },
+    Sparse(Vec<(i64, u32)>),
+}
+
+impl RowMap {
+    fn from_le_bytes(bytes: &[u8]) -> Self {
+        // open() has already checked this is exactly rows * 8 bytes and
+        // that rows <= u32::MAX. No valid row can equal this sentinel.
+        let n = bytes.len() / 8;
+        let ids = || bytes.chunks_exact(8).map(|b| i64::from_le_bytes(b.try_into().unwrap()));
+        if ids().enumerate().all(|(i, id)| id == i as i64 + 1) {
+            return Self::Identity(n as u32);
+        }
+        let (lo, hi) = ids().filter(|&id| id >= 0).fold((i64::MAX, -1), |(lo, hi), id| {
+            (lo.min(id), hi.max(id))
+        });
+        if hi >= lo && hi - lo < (n as i64) * 2 {
+            let mut rows = vec![u32::MAX; (hi - lo) as usize + 1];
+            for (index, id) in ids().enumerate() {
+                if id >= 0 {
+                    rows[(id - lo) as usize] = index as u32;
+                }
+            }
+            return Self::Dense { first: lo, rows: rows.into_boxed_slice() };
+        }
+        let mut sorted: Vec<_> = ids().enumerate()
+            .filter_map(|(i, id)| (id >= 0).then_some((id, i as u32)))
+            .collect();
+        sorted.sort_unstable();
+        Self::Sparse(sorted)
+    }
+
+    #[inline]
+    fn lookup(&self, id: i64) -> Option<u32> {
+        match self {
+            Self::Identity(count) => (id > 0 && id <= i64::from(*count)).then(|| (id - 1) as u32),
+            Self::Dense { first, rows } => {
+                let offset = usize::try_from(id.checked_sub(*first)?).ok()?;
+                rows.get(offset).copied().filter(|&row| row != u32::MAX)
+            }
+            Self::Sparse(sorted) => sorted.binary_search_by_key(&id, |&(key, _)| key)
+                .ok().map(|i| sorted[i].1),
+        }
+    }
+}
+
+// On an evicted mapping a page fault on each 16 KiB page can dominate
+// the arithmetic. A 4 ms stall per 1,024 rows is roughly two seconds per
+// worker at scale. Wait for two observations to tolerate a scheduling hiccup.
+// This hint is private to one request. It never affects which rows are scored.
+#[derive(Default)]
+struct MappingStalls(AtomicU64);
+
+impl MappingStalls {
+    fn observe(&self, elapsed: Duration) {
+        if elapsed >= Duration::from_millis(4) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn use_reads(&self) -> bool {
+        self.0.load(Ordering::Relaxed) >= 2
+    }
+}
+
+enum Lengths<'a> {
+    Compute(&'a mut [f32]),
+    Cached(&'a [f32]),
+}
+
 pub struct VectorCache {
     mmap: Mmap,
     // Hold a shared lock as long as any reader holds this generation.
@@ -195,7 +274,7 @@ pub struct VectorCache {
     dim: usize,
     rows: usize,
     norms: Vec<OnceLock<Box<[f32]>>>,
-    by_rowid: Vec<(i64, u32)>,
+    by_rowid: RowMap,
 }
 
 impl VectorCache {
@@ -230,15 +309,9 @@ impl VectorCache {
             return Err("vector cache has the wrong length".into());
         }
         let norms = (0..rows.div_ceil(SCAN_ROWS)).map(|_| OnceLock::new()).collect();
-        let mut cache = VectorCache { mmap, _lease: file, key: key.to_string(), dim, rows, norms, by_rowid: Vec::new() };
         let base = HEADER + rows * dim * 4 + rows * ID_BYTES;
-        let mut by_rowid: Vec<(i64, u32)> = (0..rows)
-            .map(|r| (i64::from_le_bytes(cache.mmap[base + r * 8..base + r * 8 + 8].try_into().unwrap()), r as u32))
-            .filter(|(rid, _)| *rid >= 0)
-            .collect();
-        by_rowid.sort_unstable();
-        cache.by_rowid = by_rowid;
-        Ok(cache)
+        let by_rowid = RowMap::from_le_bytes(&mmap[base..]);
+        Ok(VectorCache { mmap, _lease: file, key: key.to_string(), dim, rows, norms, by_rowid })
     }
 
     fn open_for(path: &Path, key: &str, meta: &IndexMeta) -> Result<Self, String> {
@@ -261,6 +334,18 @@ impl VectorCache {
             return Err("unexpected cache embedding identity".into());
         }
         Ok(cache)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn leased_identity(&self) -> std::io::Result<[u8; 32]> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = self._lease.metadata()?;
+        let mut id = [0; 32];
+        id[..8].copy_from_slice(&meta.dev().to_le_bytes());
+        id[8..16].copy_from_slice(&meta.ino().to_le_bytes());
+        id[16..24].copy_from_slice(&meta.mtime().to_le_bytes());
+        id[24..].copy_from_slice(&meta.mtime_nsec().to_le_bytes());
+        Ok(id)
     }
 
     pub fn key(&self) -> &str {
@@ -289,16 +374,7 @@ impl VectorCache {
     }
 
     pub fn row_for_rowid(&self, rowid: i64) -> Option<u32> {
-        // Full builds usually have contiguous 1-based rowids. Incremental
-        // deletes can leave holes, so verify the key before taking this path.
-        if rowid > 0 {
-            if let Some(&(id, row)) = self.by_rowid.get((rowid - 1) as usize) {
-                if id == rowid {
-                    return Some(row);
-                }
-            }
-        }
-        self.by_rowid.binary_search_by_key(&rowid, |(r, _)| *r).ok().map(|i| self.by_rowid[i].1)
+        self.by_rowid.lookup(rowid)
     }
 
     /// `score DESC, chunk_id ASC` (hybrid_search._Ranked).
@@ -330,55 +406,80 @@ impl VectorCache {
     }
 
     pub(crate) fn semantic_scores(&self, q: &[f32]) -> Vec<f64> {
+        self.scan(q, &MappingStalls::default())
+    }
+
+    fn scan(&self, q: &[f32], stalls: &MappingStalls) -> Vec<f64> {
         if self.rows == 0 || q.len() != self.dim {
             return Vec::new();
         }
+        let can_buffer = cfg!(target_os = "macos") && self.dim == 384 && self.rows >= SCAN_ROWS;
         let qn = q.iter().map(|x| x * x).sum::<f32>().sqrt();
         let mut scores = vec![0.0; self.rows];
-        scores.par_chunks_mut(SCAN_ROWS).enumerate().for_each(|(b, block)| {
+        scores.par_chunks_mut(SCAN_ROWS).enumerate().for_each_init(Vec::new, |scratch, (b, block)| {
             let base = b * SCAN_ROWS;
             // Exactly one caller initializes each block. Its scores are private
             // to this request. Other queries reuse only the vector lengths.
             let mut filled = false;
             let norms = self.norms[b].get_or_init(|| {
                 let mut norms = vec![0.0; block.len()];
-                self.score_block(base, q, qn, block, &[], Some(&mut norms));
+                if can_buffer {
+                    scratch.resize(block.len() * self.dim, 0.0);
+                    let buffered = self.read_stripe(base, scratch);
+                    self.score_block(base, q, qn, block, buffered, Lengths::Compute(&mut norms));
+                } else {
+                    self.score_block(base, q, qn, block, &[], Lengths::Compute(&mut norms));
+                }
                 filled = true;
                 norms.into_boxed_slice()
             });
-            if !filled {
-                self.score_block(base, q, qn, block, norms, None);
+            if filled {
+                return;
+            }
+            if can_buffer && stalls.use_reads() {
+                scratch.resize(READ_ROWS * self.dim, 0.0);
+                for (i, (dst, lengths)) in block.chunks_mut(READ_ROWS).zip(norms.chunks(READ_ROWS)).enumerate() {
+                    let start = base + i * READ_ROWS;
+                    let buf = &mut scratch[..dst.len() * self.dim];
+                    let buffered = self.read_stripe(start, buf);
+                    self.score_block(start, q, qn, dst, buffered, Lengths::Cached(lengths));
+                }
+            } else {
+                let started = can_buffer.then(Instant::now);
+                self.score_block(base, q, qn, block, &[], Lengths::Cached(norms));
+                if let Some(t) = started {
+                    stalls.observe(t.elapsed());
+                }
             }
         });
         scores
     }
 
-    // A newly published file may still be cold. On macOS use a bounded
+    // A newly published file or an evicted map may be cold. Use a bounded
     // positional read on the leased inode to avoid a fault per mapped page.
     // A short read never supplies partially initialized scores.
-    fn first_block(&self, base: usize, rows: usize) -> Option<Vec<f32>> {
-        if !cfg!(target_os = "macos") || self.dim != 384 || self.rows < SCAN_ROWS {
-            return None;
-        }
-        let mut values = vec![0.0f32; rows * self.dim];
+    fn read_stripe<'a>(&self, base: usize, values: &'a mut [f32]) -> &'a [f32] {
         // SAFETY: the owned initialized slice is exclusively borrowed for
         // this read. Every bit pattern represents a valid f32 on this LE host.
         let bytes = unsafe {
-            std::slice::from_raw_parts_mut(values.as_mut_ptr().cast::<u8>(), values.len() * 4)
+            std::slice::from_raw_parts_mut(values.as_mut_ptr().cast::<u8>(), std::mem::size_of_val(values))
         };
         let offset = HEADER + base * self.dim * 4;
-        self._lease.read_exact_at(bytes, offset as u64).ok()?;
-        Some(values)
+        if self._lease.read_exact_at(bytes, offset as u64).is_ok() { values } else { &[] }
     }
 
     fn score_block(
         &self, base: usize, q: &[f32], qn: f32, block: &mut [f64],
-        stored: &[f32], mut init: Option<&mut [f32]>,
+        buffered: &[f32], lengths: Lengths<'_>,
     ) {
-        let buffered = init.as_ref().and_then(|_| self.first_block(base, block.len()));
-        let vector = |index: usize| match &buffered {
-            Some(values) => &values[index * self.dim..(index + 1) * self.dim],
-            None => self.vector((base + index) as u32),
+        let (stored, mut init): (&[f32], _) = match lengths {
+            Lengths::Compute(out) => (&[], Some(out)),
+            Lengths::Cached(norms) => (norms, None),
+        };
+        let vector = |index: usize| if !buffered.is_empty() {
+            &buffered[index * self.dim..(index + 1) * self.dim]
+        } else {
+            self.vector((base + index) as u32)
         };
         let similarity = |norm: f32, dot: f32| {
             let distance = 1.0f32 - dot / (qn * norm);
@@ -791,6 +892,19 @@ mod tests {
     }
 
     #[test]
+    fn only_repeated_mapping_stalls_change_the_rest_of_one_scan() {
+        let stalls = MappingStalls::default();
+        for _ in 0..20 {
+            stalls.observe(Duration::from_micros(3_999));
+        }
+        stalls.observe(Duration::from_millis(50));
+        assert!(!stalls.use_reads());
+        stalls.observe(Duration::from_millis(4));
+        assert!(stalls.use_reads());
+        assert!(!MappingStalls::default().use_reads());
+    }
+
+    #[test]
     fn first_scan_stays_on_the_leased_inode_after_replacement() {
         let dir = tempfile::tempdir().unwrap();
         let n = SCAN_ROWS + 3;
@@ -805,6 +919,21 @@ mod tests {
         assert_eq!(first, cache.semantic_scores(&vs[1]));
         assert!(first[1] > 0.99999);
         assert!(first[0] < 0.9);
+        // With lengths already cached, force stripes on another query and
+        // cover the three-row tail after the public path has been replaced.
+        let mapped = cache.semantic_scores(&vs[2]);
+        let stalls = MappingStalls::default();
+        stalls.observe(Duration::from_millis(5));
+        stalls.observe(Duration::from_millis(5));
+        let buffered = cache.scan(&vs[2], &stalls);
+        assert_eq!(buffered.len(), n);
+        for (got, expected) in buffered.iter().zip(mapped) {
+            assert_eq!(got.to_bits(), expected.to_bits());
+        }
+        // A short positional read falls back to the mapping, never its
+        // partially initialized buffer.
+        let mut short = vec![0.0; READ_ROWS * DIM];
+        assert!(cache.read_stripe(n - 1, &mut short).is_empty());
     }
 
     #[test]
@@ -812,9 +941,30 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cfg = build_db(dir.path(), &vectors(4, 3), &ids(4), "7");
         let (mut cache, _) = built(&cfg);
-        cache.by_rowid = vec![(0, 3), (1, 2), (3, 1), (80, 0)];
+        cache.by_rowid = RowMap::Sparse(vec![(0, 3), (1, 2), (3, 1), (80, 0)]);
         for (rid, expected) in [(i64::MIN, None), (0, Some(3)), (1, Some(2)), (2, None), (3, Some(1)), (80, Some(0)), (i64::MAX, None)] {
             assert_eq!(cache.row_for_rowid(rid), expected);
+        }
+    }
+
+    #[test]
+    fn edited_row_maps_preserve_positions_and_bound_large_gaps() {
+        let map = |ids: &[i64]| {
+            let bytes: Vec<_> = ids.iter().flat_map(|id| id.to_le_bytes()).collect();
+            RowMap::from_le_bytes(&bytes)
+        };
+        assert!(matches!(map(&[1, 2, 3]), RowMap::Identity(3)));
+        assert!(matches!(map(&[4, 2, 5]), RowMap::Dense { .. }));
+        assert!(matches!(map(&[1, i64::MAX]), RowMap::Sparse(_)));
+        for ids in [
+            &[1_i64, 2, 3][..], &[0, 2, 1, 4], &[4, 2, 5], &[-1, 1, -1, 3],
+            &[i64::MAX, i64::MAX - 2], &[1, i64::MAX], &[-1], &[],
+        ] {
+            let index = map(ids);
+            for id in [i64::MIN, -1, 0, 1, 2, 3, 4, 5, i64::MAX - 2, i64::MAX - 1, i64::MAX] {
+                let want = ids.iter().position(|&key| key >= 0 && key == id).map(|i| i as u32);
+                assert_eq!(index.lookup(id), want, "ids={ids:?} id={id}");
+            }
         }
     }
 

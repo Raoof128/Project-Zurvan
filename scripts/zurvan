@@ -14,19 +14,20 @@ done
 # Preserve the caller's ZURVAN_ROOT, which selects the data store.
 ZURVAN_CODE_ROOT="$(cd -P "$(dirname "$SOURCE")/.." >/dev/null 2>&1 && pwd)"
 
-# Pick an interpreter that actually has Zurvan's deps. On some machines the bare
-# `python3` is a bleeding-edge or PEP 668 externally-managed interpreter (e.g.
-# Homebrew 3.14) with no PyYAML, so it dies with "ModuleNotFoundError: yaml".
-# Honor an explicit override, else use the first candidate that can import yaml,
-# else fall back to python3 (preserving the historical default).
+# Let the CLI's own PyYAML import select the interpreter. Separate probes
+# used to start Python up to three times, and `python -c` could import yaml.py
+# from an unrelated working directory. Never retry after dispatch starts.
 ZURVAN_PYBIN="${ZURVAN_PYTHON:-}"
+unset _ZURVAN_PYTHON_RETRY
 if [ -z "$ZURVAN_PYBIN" ]; then
-  for _cand in python3 python; do
-    if command -v "$_cand" >/dev/null 2>&1 && "$_cand" -c 'import yaml' >/dev/null 2>&1; then
-      ZURVAN_PYBIN="$_cand"; break
+  ZURVAN_PYBIN=python3
+  if command -v python >/dev/null 2>&1; then
+    if command -v python3 >/dev/null 2>&1; then
+      export _ZURVAN_PYTHON_RETRY=python
+    else
+      ZURVAN_PYBIN=python
     fi
-  done
+  fi
 fi
-[ -z "$ZURVAN_PYBIN" ] && ZURVAN_PYBIN=python3
 
 PYTHONPATH="$ZURVAN_CODE_ROOT${PYTHONPATH:+:$PYTHONPATH}" exec "$ZURVAN_PYBIN" "$ZURVAN_CODE_ROOT/scripts/cli.py" "$@"

@@ -1,12 +1,22 @@
-import argparse
-import sys
 import os
-from pathlib import Path
+import sys
+
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
-import subprocess
+_retry = os.environ.pop("_ZURVAN_PYTHON_RETRY", None) if __name__ == "__main__" else None
 try:
     import yaml  # noqa: F401 — the first dependency a bare interpreter lacks
 except ImportError:
+    # The launcher alone opts into fallback. Keep this guard strictly around
+    # the dependency import: repeating an action after an error could write
+    # twice. If neither interpreter works, report the original python3 error.
+    if _retry in ("python", "python3") and not os.environ.get("ZURVAN_PYTHON"):
+        if _retry == "python":
+            os.environ["_ZURVAN_PYTHON_RETRY"] = "python3"
+        try:
+            os.execvp(_retry, [_retry, os.path.abspath(__file__), *sys.argv[1:]])
+        except OSError:
+            # The fallback interpreter disappeared after the launcher's check.
+            pass
     # 2026-09-23: `python3 scripts/cli.py` under Homebrew's python3 died here
     # with a traceback, and the agent that hit it went on to import
     # `scripts.memory` directly. Name the launcher instead.
@@ -19,10 +29,34 @@ except ImportError:
         "(it lives at scripts/zurvan; set ZURVAN_PYTHON to override the choice),"
         " or `uv run python scripts/cli.py ...`.\n")
     sys.exit(2)
-from scripts.memory import add_decision, add_note, add_claim, add_question
-from scripts.context_export import search_memory, export_context
+
+import argparse
+import subprocess
+from pathlib import Path
+
 from scripts.config import PROJECT_ROOT
-from scripts.embed import EmbeddingSpaceMismatch, EmbeddingUnavailable
+
+
+# Keep the dispatch hooks replaceable by callers. Import their implementations
+# only when used so help and argument errors need no knowledge or search stack.
+def add_note(*args, **kwargs):
+    from scripts.memory import add_note
+    return add_note(*args, **kwargs)
+
+
+def add_decision(*args, **kwargs):
+    from scripts.memory import add_decision
+    return add_decision(*args, **kwargs)
+
+
+def add_question(*args, **kwargs):
+    from scripts.memory import add_question
+    return add_question(*args, **kwargs)
+
+
+def search_memory(*args, **kwargs):
+    from scripts.context_export import search_memory
+    return search_memory(*args, **kwargs)
 
 
 def _run_script(script_name: str, extra_args: list[str] | None = None,
@@ -83,33 +117,7 @@ def _non_negative_int(value: str) -> int:
     return number
 
 
-def _main():
-    project_name, args_list = _split_global_project(sys.argv[1:])
-    project_root_override = None
-    if "--project-root" in args_list:
-        idx = args_list.index("--project-root")
-        if idx + 1 < len(args_list):
-            project_root_override = Path(args_list[idx + 1]).resolve()
-            args_list.pop(idx)
-            args_list.pop(idx)
-    
-    if project_name is not None:
-        from scripts.workspace import resolve_project_root
-        root = resolve_project_root(project_name)
-        print(f"Running against project: {project_name}")
-        cmd = [sys.executable, "scripts/cli.py"] + args_list
-        sys.exit(subprocess.run(cmd, cwd=str(root)).returncode)
-
-    if project_root_override is not None:
-        import scripts.context_export as _context_export
-        import scripts.wiki_merge as _wiki_merge
-        _context_export.PROJECT_ROOT = project_root_override
-        _wiki_merge.PROJECT_ROOT = project_root_override
-
-    parser = argparse.ArgumentParser(description="Zurvan - Local-first CLI Memory Interface")
-    subparsers = parser.add_subparsers(dest="command", help="Available commands")
-    
-    # zurvan project
+def _register_project(subparsers) -> None:
     project_parser = subparsers.add_parser("project", help="Manage workspaces")
     project_sub = project_parser.add_subparsers(dest="action")
     
@@ -215,10 +223,28 @@ def _main():
     p_radar_report.add_argument("--strict", action="store_true")
     p_radar_report.add_argument("--verbose", action="store_true")
     p_radar_report.add_argument("--format", choices=["markdown"], default="markdown")
-    
-    # zurvan evidence
+
+
+def _register_evidence(subparsers) -> None:
     evidence_parser = subparsers.add_parser("evidence", help="Manage evidence packs")
     evidence_sub = evidence_parser.add_subparsers(dest="evidence_action")
+
+    e_compile = evidence_sub.add_parser(
+        "compile", help="Compile a read-only, token-budgeted JSON evidence pack"
+    )
+    e_compile.add_argument("--topic", required=True)
+    e_compile.add_argument("--model", required=True, help="Target reasoner model name")
+    e_compile.add_argument("--tokenizer", type=Path, required=True, help="Local tokenizer.json")
+    e_compile.add_argument("--context-limit", type=int, required=True)
+    e_compile.add_argument("--budget", type=int, required=True, help="Maximum evidence tokens")
+    e_compile.add_argument("--reserved-system-tokens", type=int, default=0)
+    e_compile.add_argument("--reserved-output-tokens", type=int, default=0)
+    e_compile.add_argument("--limit", type=int, default=10, help="Planner shortlist size (1–50)")
+    e_compile.add_argument("--max-per-source", type=int, default=2)
+    e_compile.add_argument(
+        "--compact-ids", action="store_true",
+        help="Use pack-local citation IDs and keep full candidate digests in the trace",
+    )
     
     e_build = evidence_sub.add_parser("build")
     e_build.add_argument("--topic", required=True)
@@ -244,7 +270,8 @@ def _main():
     e_redact = evidence_sub.add_parser("redact")
     e_redact.add_argument("pack_id")
 
-    # zurvan report
+
+def _register_report(subparsers) -> None:
     report_parser = subparsers.add_parser("report", help="Compose structured reports")
     report_sub = report_parser.add_subparsers(dest="report_action")
     
@@ -268,8 +295,9 @@ def _main():
     
     r_validate = report_sub.add_parser("validate")
     r_validate.add_argument("report_id")
-    
-    # zurvan review
+
+
+def _register_review(subparsers) -> None:
     review_parser = subparsers.add_parser("review", help="Local Report Review Workbench")
     review_sub = review_parser.add_subparsers(dest="review_action")
     
@@ -292,8 +320,9 @@ def _main():
     
     rev_checklist = review_sub.add_parser("checklist")
     rev_checklist.add_argument("report_id")
-    
-    # zurvan publish
+
+
+def _register_publish(subparsers) -> None:
     publish_parser = subparsers.add_parser("publish", help="Export and package reports")
     publish_sub = publish_parser.add_subparsers(dest="publish_action", required=True)
     
@@ -317,7 +346,8 @@ def _main():
     pub_val = publish_sub.add_parser("validate")
     pub_val.add_argument("report_id")
 
-    # zurvan trace
+
+def _register_trace(subparsers) -> None:
     trace_parser = subparsers.add_parser("trace", help="Inspect and replay audit traces")
     trace_sub = trace_parser.add_subparsers(dest="trace_action")
 
@@ -335,15 +365,18 @@ def _main():
     trace_prune.add_argument("--days", type=_non_negative_int, default=30)
     trace_prune.add_argument("--keep", type=_non_negative_int, default=500)
     trace_prune.add_argument("--dry-run", action="store_true")
-    
-    # zurvan remember
+    trace_parser.set_defaults(_command_help=trace_parser.print_help)
+
+
+def _register_remember(subparsers) -> None:
     remember_parser = subparsers.add_parser("remember", help="Remember a project note")
     remember_parser.add_argument("--type", choices=["note", "summary", "finding"], default="note")
     remember_parser.add_argument("--title", required=True, help="Title of the memory")
     remember_parser.add_argument("--body", required=True, help="Body text")
     remember_parser.add_argument("--tags", nargs="+", default=[], help="Tags")
-    
-    # zurvan decision add
+
+
+def _register_decision(subparsers) -> None:
     decision_parser = subparsers.add_parser("decision", help="Manage decisions")
     decision_sub = decision_parser.add_subparsers(dest="action")
     dec_set = decision_sub.add_parser(
@@ -373,8 +406,9 @@ def _main():
              "anything else is refused and nothing is written. Only a "
              "`--project` BEFORE the subcommand switches workspace.",
     )
-    
-    # zurvan boundary <...>
+
+
+def _register_boundary(subparsers) -> None:
     boundary_parser = subparsers.add_parser("boundary", help="Provenance-aware egress control")
     boundary_sub = boundary_parser.add_subparsers(dest="action")
     for _n, _h in (("build", "index protected sources"),
@@ -389,16 +423,22 @@ def _main():
     b_rel.add_argument("--match-id", required=True)
     b_rel.add_argument("--sink", nargs="+", required=True)
     b_rel.add_argument("--reason", required=True)
+    boundary_parser.set_defaults(_command_help=boundary_parser.print_help)
 
+
+def _register_claim(subparsers) -> None:
     # zurvan claim ... (Z2 claim ledger: scripts/claim_cli.py)
     from scripts import claim_cli
     claim_cli.register(subparsers)
 
+
+def _register_bench(subparsers) -> None:
     # zurvan bench rtbench ... (IOU-Z2-5 record-time benchmark: scripts/rtbench/cli.py)
     from scripts.rtbench import cli as rtbench_cli
     rtbench_cli.register(subparsers)
-    
-    # zurvan question add
+
+
+def _register_question(subparsers) -> None:
     question_parser = subparsers.add_parser("question", help="Manage open questions")
     question_sub = question_parser.add_subparsers(dest="action")
     q_add = question_sub.add_parser("add")
@@ -410,8 +450,9 @@ def _main():
     q_resolve.add_argument("question_id", help="the question's ID line, e.g. 3f2a9c1b")
     q_resolve.add_argument("--answer", required=True,
                            help="what settled it, ideally naming where (entry, commit, page)")
-    
-    # zurvan search
+
+
+def _register_search(subparsers) -> None:
     search_parser = subparsers.add_parser("search", help="Search memory")
     search_parser.add_argument("query", help="Search query")
     search_parser.add_argument("--hybrid", action="store_true", help="Use hybrid search")
@@ -428,7 +469,8 @@ def _main():
     search_parser.add_argument("--intent", default=None,
                                help="Z3a planner intent (with --plan); unsupported intents say so")
 
-    # zurvan context
+
+def _register_context(subparsers) -> None:
     context_parser = subparsers.add_parser("context", help="Export context bundle")
     context_parser.add_argument("--topic", required=True)
     context_parser.add_argument("--limit", type=int, default=10)
@@ -450,13 +492,17 @@ def _main():
         help="Output format for stdout. --save always writes canonical Markdown.",
     )
 
-    # zurvan audit
+
+def _register_audit(subparsers) -> None:
     subparsers.add_parser("audit", help="Audit the wiki")
-    
+
+
+def _register_refresh(subparsers) -> None:
     refresh = subparsers.add_parser("refresh", help="Synchronize search and graph after edits")
     refresh.add_argument("action", choices=("once", "watch", "status", "install", "uninstall"))
 
-    # zurvan index
+
+def _register_index(subparsers) -> None:
     index_parser = subparsers.add_parser("index", help="Manage index")
     index_sub = index_parser.add_subparsers(dest="action")
     index_sub.add_parser("rebuild")
@@ -474,8 +520,9 @@ def _main():
     index_health_p.add_argument("--deep", action="store_true",
                                 help="also verify every vector's byte width")
     index_health_p.add_argument("--json", action="store_true", dest="as_json")
-    
-    # zurvan eval
+
+
+def _register_eval(subparsers) -> None:
     eval_parser = subparsers.add_parser("eval", help="Evaluation commands")
     eval_sub = eval_parser.add_subparsers(dest="action")
     
@@ -529,8 +576,9 @@ def _main():
     z1b_promote_p.add_argument("--declaration", required=True)
     z1b_final_p = z1b_sub.add_parser("final-acceptance", help="RESERVE run after a recorded HOLDOUT PASS")
     z1b_final_p.add_argument("--commit", required=True)
-    
-    # zurvan graph
+
+
+def _register_graph(subparsers) -> None:
     graph_parser = subparsers.add_parser("graph", help="Knowledge graph commands")
     graph_sub = graph_parser.add_subparsers(dest="action")
     
@@ -551,8 +599,10 @@ def _main():
     
     graph_export_parser = graph_sub.add_parser("export", help="Export graph")
     graph_export_parser.add_argument("--format", choices=["markdown", "dot"], required=True)
+    graph_parser.set_defaults(_command_help=graph_parser.print_help)
 
-    # zurvan session
+
+def _register_session(subparsers) -> None:
     session_parser = subparsers.add_parser("session", help="Manage agent sessions")
     session_sub = session_parser.add_subparsers(dest="action")
     
@@ -563,8 +613,9 @@ def _main():
     sess_close.add_argument("--topic", required=True)
     sess_close.add_argument("--summary", required=True)
     sess_close.add_argument("--checks", required=True)
-    
-    # zurvan agent
+
+
+def _register_agent(subparsers) -> None:
     agent_parser = subparsers.add_parser("agent", help="Agent workflows")
     agent_sub = agent_parser.add_subparsers(dest="action")
     
@@ -590,13 +641,16 @@ def _main():
     agent_post.add_argument("--files", nargs="+", required=True)
     agent_post.add_argument("--checks", required=True)
 
-    # zurvan version
+
+def _register_version(subparsers) -> None:
     subparsers.add_parser("version", help="Print version and environment info")
-    
-    # zurvan doctor
+
+
+def _register_doctor(subparsers) -> None:
     subparsers.add_parser("doctor", help="Run system health checks")
-    
-    # zurvan snapshot
+
+
+def _register_snapshot(subparsers) -> None:
     snapshot_parser = subparsers.add_parser("snapshot", help="Manage release snapshots")
     snapshot_sub = snapshot_parser.add_subparsers(dest="action")
     
@@ -608,7 +662,10 @@ def _main():
     snap_restore = snapshot_sub.add_parser("restore", help="Restore a snapshot")
     snap_restore.add_argument("snapshot_name")
     snap_restore.add_argument("--force", action="store_true")
+    snapshot_parser.set_defaults(_command_help=snapshot_parser.print_help)
 
+
+def _register_knowledge(subparsers) -> None:
     # zurvan knowledge — the revision ledger. NOT under `zurvan snapshot`:
     # that command builds release archives and `scripts/snapshot.py` is its
     # module. Colliding on that name once already cost a session.
@@ -637,9 +694,100 @@ def _main():
     k_gc = knowledge_sub.add_parser(
         "gc", help="Reclaim snapshots whose lease expired AND whose owner is dead")
     k_gc.add_argument("--dry-run", action="store_true")
+    knowledge_parser.set_defaults(_command_help=knowledge_parser.print_help)
 
+
+_COMMANDS = {
+    "project": _register_project,
+    "evidence": _register_evidence,
+    "report": _register_report,
+    "review": _register_review,
+    "publish": _register_publish,
+    "trace": _register_trace,
+    "remember": _register_remember,
+    "decision": _register_decision,
+    "boundary": _register_boundary,
+    "claim": _register_claim,
+    "bench": _register_bench,
+    "question": _register_question,
+    "search": _register_search,
+    "context": _register_context,
+    "audit": _register_audit,
+    "refresh": _register_refresh,
+    "index": _register_index,
+    "eval": _register_eval,
+    "graph": _register_graph,
+    "session": _register_session,
+    "agent": _register_agent,
+    "version": _register_version,
+    "doctor": _register_doctor,
+    "snapshot": _register_snapshot,
+    "knowledge": _register_knowledge,
+}
+
+
+def _build_parser(command: str | None = None) -> argparse.ArgumentParser:
+    """Build the complete CLI for inventory, or just one known command family.
+
+    Root help, unknown names and leading options take the full path. Once the
+    first token names a command, argparse can only enter that one subtree.
+    Keep the full metavar for root usage errors such as `version --unknown`.
+    """
+    parser = argparse.ArgumentParser(description="Zurvan - Local-first CLI Memory Interface")
+    selected = _COMMANDS.get(command)
+    subparsers = parser.add_subparsers(
+        dest="command", help="Available commands",
+        metavar="{" + ",".join(_COMMANDS) + "}" if selected else None,
+    )
+    if selected:
+        selected(subparsers)
+    else:
+        for register in _COMMANDS.values():
+            register(subparsers)
+    return parser
+
+
+def _main() -> None:
+    project_name, args_list = _split_global_project(sys.argv[1:])
+    project_root_override = None
+    if "--project-root" in args_list:
+        idx = args_list.index("--project-root")
+        if idx + 1 < len(args_list):
+            project_root_override = Path(args_list[idx + 1]).resolve()
+            args_list.pop(idx)
+            args_list.pop(idx)
+
+    if project_name is not None:
+        from scripts.workspace import resolve_project_root
+        root = resolve_project_root(project_name)
+        print(f"Running against project: {project_name}")
+        cmd = [sys.executable, "scripts/cli.py"] + args_list
+        sys.exit(subprocess.run(cmd, cwd=str(root)).returncode)
+
+    parser = _build_parser(args_list[0] if args_list else None)
     args = parser.parse_args(args_list)
-    
+    if args.command is None:
+        return parser.print_help()
+    if args.command == "version":
+        from scripts.version import print_version
+        return print_version()
+
+    if project_root_override is not None:
+        import scripts.context_export as _context_export
+        import scripts.wiki_merge as _wiki_merge
+        _context_export.PROJECT_ROOT = project_root_override
+        _wiki_merge.PROJECT_ROOT = project_root_override
+
+    # One invocation is one logical operation. Start it only after parsing.
+    # Keep every store command inside this boundary, including reads with
+    # optional writes. Attribution comes from the write path, not the globally
+    # selected workspace. No mutation row is created until a planned write.
+    from scripts import knowledge_revision as kr
+    with kr.operation(writer="cli"):
+        return _dispatch(args, project_root_override)
+
+
+def _dispatch(args: argparse.Namespace, project_root_override: Path | None) -> None:
     if args.command == "project":
         if args.action == "register":
             from scripts.project_registry import register_project
@@ -750,6 +898,30 @@ def _main():
                 print(report)
                 path = save_report_locally(report)
                 print(f"\nReport saved to: {path}")
+    elif args.command == "evidence" and args.evidence_action == "compile":
+        import json
+        from scripts.context_compiler import CompileError, Target, compile_pack
+        from scripts.embed import EmbeddingSpaceMismatch, EmbeddingUnavailable
+        from scripts.request_context import ScopeError, for_home
+
+        target = Target(
+            args.model, args.tokenizer, args.context_limit, args.budget,
+            args.reserved_system_tokens, args.reserved_output_tokens,
+        )
+        try:
+            result = compile_pack(
+                for_home("cli", project_root_override), args.topic, target,
+                root=project_root_override, limit=args.limit,
+                max_per_source=args.max_per_source,
+                compact_ids=args.compact_ids,
+            )
+        except (CompileError, ScopeError) as exc:
+            print(str(exc), file=sys.stderr)
+            sys.exit(2)
+        except (EmbeddingUnavailable, EmbeddingSpaceMismatch):
+            print("SEMANTIC_SEARCH_UNAVAILABLE", file=sys.stderr)
+            sys.exit(1)
+        print(json.dumps(result, ensure_ascii=False))
     elif args.command == "evidence":
         from scripts.evidence_pack import build_evidence_pack, list_evidence_packs, inspect_evidence_pack
         from scripts.evidence_export import export_evidence_pack, redact_existing_pack
@@ -984,7 +1156,7 @@ def _main():
             verb = "Would remove" if args.dry_run else "Removed"
             print(f"{verb} {len(result.removed)} trace file(s); kept {result.kept_tracked} tracked.")
         else:
-            trace_parser.print_help()
+            args._command_help()
 
                 
     elif args.command == "boundary":
@@ -1026,8 +1198,22 @@ def _main():
                 print(f"  {m.detector} class={m.source_class} sink={m.sink} "
                       f"span={m.span_digest[:12]} match={m.match_id[:12]}")
         elif act == "release":
-            rid = _b.release(root, match_id=args.match_id, sinks=args.sink,
-                             reason=args.reason)
+            # The library uses plain ValueError for a blank reason. Check it
+            # here so unrelated errors remain visible. Domain exceptions can
+            # include the supplied labels or the private store path.
+            if not args.reason.strip():
+                print("Release refused. Provide a nonblank --reason.", file=sys.stderr)
+                sys.exit(2)
+            try:
+                rid = _b.release(root, match_id=args.match_id, sinks=args.sink,
+                                 reason=args.reason)
+            except _b.PolicyError:
+                print("Release refused. Choose a supported --sink.", file=sys.stderr)
+                sys.exit(2)
+            except (_b.StateIntegrityError, _b.StaleStateError):
+                print("Release refused. Check the store with `zurvan boundary status`.",
+                      file=sys.stderr)
+                sys.exit(1)
             print(f"released {rid[:12]} for {', '.join(args.sink)}")
         elif act == "audit":
             res = _gs.audit_tracked(root, Path.cwd())
@@ -1038,7 +1224,7 @@ def _main():
             print(f"audit: {len(res.blocked)} of {res.n_tracked} tracked files blocked"
                   + (f", {len(res.unreadable)} unreadable" if res.unreadable else ""))
         else:
-            boundary_parser.print_help()
+            args._command_help()
 
     elif args.command == "remember":
         if add_note(args.title, args.body, args.tags) is False:
@@ -1103,6 +1289,7 @@ def _main():
     elif args.command == "search" and getattr(args, "plan", False):
         _search_plan_cli(args)
     elif args.command == "search":
+        from scripts.embed import EmbeddingSpaceMismatch, EmbeddingUnavailable
         try:
             search_memory(
                 args.query,
@@ -1122,6 +1309,7 @@ def _main():
             print(f"Error: semantic search unavailable: {exc}", file=sys.stderr)
             sys.exit(1)
     elif args.command == "context":
+        from scripts.embed import EmbeddingSpaceMismatch, EmbeddingUnavailable
         from scripts.context_export import export_context
         try:
             bundle = export_context(
@@ -1261,7 +1449,7 @@ def _main():
         elif args.action == "export":
             _run_script("graph_export.py", ["--format", args.format])
         else:
-            graph_parser.print_help()
+            args._command_help()
     elif args.command == "session" and args.action == "start":
         from scripts.session import session_start
         print(session_start(args.topic))
@@ -1277,9 +1465,6 @@ def _main():
     elif args.command == "agent" and args.action == "postedit":
         from scripts.agent_workflow import agent_postedit
         print(agent_postedit(args.summary, args.files, args.checks))
-    elif args.command == "version":
-        from scripts.version import print_version
-        print_version()
     elif args.command == "doctor":
         from scripts.doctor import run_doctor
         sys.exit(run_doctor())
@@ -1294,7 +1479,7 @@ def _main():
             from scripts.restore_snapshot import restore_snapshot
             restore_snapshot(args.snapshot_name, args.force)
         else:
-            snapshot_parser.print_help()
+            args._command_help()
     elif args.command == "knowledge":
         from scripts import knowledge_reconcile as krec
         from scripts import knowledge_revision as kr
@@ -1390,9 +1575,10 @@ def _main():
             if result["status"] == "NEEDS_REVIEW":
                 raise SystemExit(1)
         else:
-            knowledge_parser.print_help()
+            args._command_help()
     else:
-        parser.print_help()
+        _build_parser().print_help()
+
 
 def _search_plan_cli(args):
     """`zurvan search --plan`: one planned query against the home store."""
@@ -1455,35 +1641,8 @@ def _search_plan_cli(args):
         print(f"Trace written: {trace_path}")
 
 
-def main():
-    """One CLI invocation is one logical operation.
-
-    Wrapping here rather than at each `safe_write` call site is deliberate:
-    `decision add` writes a page and then appends `wiki/log.md`, and a revision
-    minted between them is a half-operation. Only `memory.py` and
-    `wiki_merge.py` call `safe_write` at all, and every command reaches them
-    through this function, so one wrap covers them and anything added later.
-
-    Wrapping a read-only command costs nothing: the mutation row is created on
-    the first PLANNED write, so `zurvan search` leaves the ledger untouched and
-    cannot make a snapshot capture report BUSY.
-
-    `_main` is the original function, renamed and otherwise untouched: its
-    dispatch body closes over `trace_parser`, `boundary_parser`, `graph_parser`
-    and `snapshot_parser`, locals created before `parse_args`, so splitting
-    dispatch into its own function would raise `NameError`.
-
-    Attribution is not passed here. This wrapper used to hand the ledger
-    `get_current_project()` — the registry's globally selected workspace — as
-    the mutation's project, and a `decision add` run inside the Zurvan repo was
-    recorded as `otherproj` because another session had left that selected. The
-    subject now arrives from the write path (`memory.add_decision` declares the
-    value it stamps on the page), and the ambient facts are captured inside
-    `operation()` where every boundary gets them the same way.
-    """
-    from scripts import knowledge_revision as _kr
-    with _kr.operation(writer="cli"):
-        return _main()
+def main() -> None:
+    return _main()
 
 
 if __name__ == "__main__":

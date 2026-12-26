@@ -38,7 +38,3 @@ def test_export_publication(tmp_path, monkeypatch):
     # Test HTML
     out_html = export_publication("report-123", "html", force=True)
     assert out_html.exists()
-    
-    # Test missing PDF
-    with pytest.raises(NotImplementedError):
-        export_publication("report-123", "pdf", force=True)

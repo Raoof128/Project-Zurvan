@@ -222,3 +222,88 @@ def test_refused_write_on_a_fresh_store_creates_nothing(root):
     with kr.operation(writer="test", root=root) as op:
         write_file_safely(str(root / "wiki" / "e.md"), "y\n")
     assert op.minted_revision == before + 1
+
+
+@pytest.mark.parametrize("writer", ["cli", "memory"])
+def test_add_only_materialises_the_new_claim(root, writer, monkeypatch, capsys):
+    """Both rendering and printing the path used to decode unrelated evidence."""
+    import argparse
+
+    from scripts import claim_cli, memory
+
+    other, _ = _add(root, project="other")
+    real = cl._state
+    seen = []
+
+    def track(conn, row, rows):
+        seen.append(row["claim_id"])
+        return real(conn, row, rows)
+
+    monkeypatch.setattr(cl, "_state", track)
+    with kr.operation(writer=writer, root=root):
+        if writer == "cli":
+            parser = argparse.ArgumentParser()
+            claim_cli.register(parser.add_subparsers())
+            args = parser.parse_args([
+                "claim", "add", "--text", "New fact", "--source", SRC,
+                "--evidence", Q10, "--confidence", "high", "--project", "new",
+            ])
+            assert claim_cli.dispatch(args) == 0
+        else:
+            assert memory.add_claim("New fact", SRC, Q10, "high", [])
+    (created,) = set(seen)
+    assert created != other
+    page = root / "wiki" / "claims" / f"{created}.md"
+    assert str(page) in capsys.readouterr().out
+    assert "New fact" in page.read_text()
+
+
+def test_exact_claim_preserves_visibility_and_inherited_evidence(root):
+    a, _ = _add(root, project="alpha")
+    b, _ = _add(root, project="beta", text="Other", quote=Q10)
+    assert cl.current(root, claim_id="missing") == {}
+    assert cl.current(root, claim_id="") == {}
+    with kr.operation(writer="test", root=root):
+        cl.revise(a, reason="correct", actor="a", method="human", text="Revised", root=root)
+    state = cl.current(root)[a]
+    assert state.scope_project == "alpha" and state.text == "Revised"
+    assert state.evidence[0]["selector"]["TextQuoteSelector"]["exact"] == Q9
+    assert cl.current(root, claim_id=a) == {a: state}
+    with pytest.raises(RuntimeError, match="abort"):
+        with kr.operation(writer="test", root=root):
+            cl.retract(a, reason="invalid", actor="a", method="human", basis=[], root=root)
+            assert cl.current(root, claim_id=a)[a].status == "retracted"
+            raise RuntimeError("abort")
+    assert cl.current(root, claim_id=a) == {a: state}
+    assert cl.current(root, claim_id=b)[b].scope_project == "beta"
+
+
+def test_exact_claim_stays_with_selected_store(root, monkeypatch):
+    cid, _ = _add(root, project="alpha")
+    other = root / "another-store"
+    (other / "wiki" / "sources").mkdir(parents=True)
+    (other / "wiki" / "claims").mkdir()
+    (other / SRC).write_text(BODY)
+    monkeypatch.setenv("ZURVAN_ROOT", str(other))
+    monkeypatch.setattr(cs, "new_claim_id", lambda: cid)
+    assert cl.current(claim_id=cid) == {}
+    _add(other, project="beta", text="Other", quote=Q10)
+    assert cl.current(root, claim_id=cid)[cid].scope_project == "alpha"
+    assert cl.current(claim_id=cid)[cid].scope_project == "beta"
+
+
+def test_exact_claim_ignores_hand_edits_and_respects_erasure(root):
+    cid, _ = _add(root)
+    page = root / "wiki" / "claims" / f"{cid}.md"
+    page.write_text(page.read_text() + "Unadopted edit\n")
+    with kr.operation(writer="test", root=root):
+        with pytest.raises(cs.ClaimRefused) as exc:
+            cl.revise(cid, reason="edit", actor="a", method="human", text="Other", root=root)
+        assert exc.value.code == "CLAIM_CONFLICT"
+    assert cl.current(root, claim_id=cid)[cid].text == "Acme totals 52 days"
+    with kr.operation(writer="test", root=root):
+        cl.erase(cid, reason_class="owner_request", actor="a", root=root)
+    state = cl.current(root, claim_id=cid)[cid]
+    assert state == cl.current(root)[cid]
+    assert state.status == "erased" and state.text is None
+    assert all(e["selector"] is None and e["capsule"] is None for e in state.evidence)

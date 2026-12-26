@@ -30,7 +30,7 @@ zurvan context --topic "graph refresh" --hybrid --graph --limit 5
 zurvan search "docs/TESTING.md" --plan --json
 ```
 
-The Python planner is opt-in. Do not assume a CLI planning flag exists in MCP. Restrict federated queries to the authorized workspaces and keep each hit's provenance.
+For exact identifiers and paths, use the CLI's opt-in `--plan` or `zurvan_search` with `hybrid=true` and `plan=true` if the server lists that argument. Check `status`, `route` and `resolver` in the structured result. A related hit can accompany `not_found` or `not_current`. Older servers may ignore unknown arguments. The local `zurvan evidence compile` command packs verified quotes for a supplied model tokenizer and token budget. See `docs/context-compiler.md` for the single-store limits. Restrict federated queries to the authorized workspaces and keep each hit's provenance.
 
 ## Write durable knowledge
 

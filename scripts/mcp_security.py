@@ -87,7 +87,9 @@ def _stored_path(path: str) -> str | None:
     descriptor). None when it cannot be opened."""
     if sys.platform == "darwin":
         try:
-            fd = os.open(path, os.O_RDONLY)
+            # A stored path may be a FIFO. Resolving its spelling must not
+            # wait for an unrelated writer before the file-type check.
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
         except OSError:
             return None
         try:

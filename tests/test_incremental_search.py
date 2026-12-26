@@ -167,7 +167,7 @@ def test_unsafe_clone_never_chmods_or_writes_prior(store, monkeypatch):
     assert not list(db.parent.glob("*.building-*"))
 
 
-@pytest.mark.parametrize("damage", ["fts", "foreign"])
+@pytest.mark.parametrize("damage", ["fts", "foreign", "rowid"])
 def test_validation_aborts_corrupt_candidate(store, monkeypatch, damage):
     from scripts import incremental_search as inc
 
@@ -184,6 +184,11 @@ def test_validation_aborts_corrupt_candidate(store, monkeypatch, damage):
             )
             assert con.execute("PRAGMA integrity_check").fetchone() == ("ok",)
             con.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('integrity-check')")
+        elif damage == "rowid":
+            con.execute(
+                "UPDATE embeddings SET rowid=100000 WHERE rowid=(SELECT MIN(rowid) FROM embeddings)"
+            )
+            assert con.execute("PRAGMA foreign_key_check").fetchone() is None
         else:
             con.commit()
             con.execute("PRAGMA foreign_keys=OFF")
@@ -288,6 +293,43 @@ def test_strict_inventory_refuses_symlinks_and_walk_errors(store, monkeypatch):
         inc._inventory(store)
 
 
+@pytest.mark.parametrize("kind", ["symlink", "pipe"])
+def test_inventory_rechecks_file_type_after_scan(store, monkeypatch, kind):
+    from scripts import incremental_search as inc
+
+    victim = store / "docs/replaced.md"
+    victim.write_text("original")
+    scan = chunk.scan_markdown_files
+
+    def replace_after_scan(root, *, strict):
+        paths = scan(root, strict=strict)
+        victim.unlink()
+        if kind == "symlink":
+            victim.symlink_to(store / "wiki/p1.md")
+        else:
+            os.mkfifo(victim)
+        return paths
+
+    monkeypatch.setattr(chunk, "scan_markdown_files", replace_after_scan)
+    with pytest.raises((OSError, ValueError)):
+        inc._inventory(store)
+
+
+def test_inventory_keeps_relative_paths_and_all_content_bytes(store, monkeypatch):
+    import hashlib
+    from scripts import incremental_search as inc
+
+    path = store / "docs/sub dir/über.md"
+    path.parent.mkdir()
+    payload = b"a" * (128 * 1024) + b"tail"
+    path.write_bytes(payload)
+    absolute = inc._inventory(store)
+    assert absolute["docs/sub dir/über.md"].endswith(":" + hashlib.sha256(payload).hexdigest())
+    monkeypatch.chdir(store.parent)
+    relative = inc._inventory(store.relative_to(store.parent))
+    assert list(absolute.items()) == list(relative.items())
+
+
 def test_threshold_keeps_small_batches_but_avoids_broad_updates():
     from scripts.incremental_search import worthwhile
 
@@ -360,3 +402,151 @@ def test_inventory_or_lineage_gap_forces_full_reconstruction(store, damage):
     assert build(store)["refresh"] == "full"
     assert build(store)["refresh"] == "incremental"
     compare_full(store)
+
+
+def _journal(count):
+    return "".join(f"# Record {i}\n\nparcel{i} harvest\n\n" for i in range(count))
+
+
+def _page_rows(root):
+    with connect(root / "data/search.sqlite") as db:
+        return db.execute(
+            "SELECT rowid,chunk_id FROM chunks WHERE source_path='wiki/log.md' ORDER BY rowid"
+        ).fetchall()
+
+
+@pytest.mark.parametrize("change", ["append", "truncate", "replace", "touch", "duplicate"])
+def test_keep_verified_log_prefix_without_reordering(store, change):
+    log = store / "wiki/log.md"
+    original = _journal(100)
+    log.write_text(original)
+    build(store)
+    prior = _page_rows(store)
+    content = {
+        "append": original + "# New\nnewpage",
+        "truncate": _journal(80),
+        "replace": original.replace("parcel75 ", "changedmarker "),
+        "touch": original,
+        "duplicate": _journal(65) + _journal(100) + "# New\nnewpage",
+    }[change]
+    log.write_text(content)
+    result = build(store)
+    kept = {"replace": 75, "truncate": 80}.get(change, 100)
+    assert result["retained_chunks"] == kept
+    assert result["computed"] + result["reused"] == result["chunks"]
+    assert _page_rows(store)[:kept] == prior[:kept]
+    assert len(_page_rows(store)) == (
+        80 if change == "truncate" else 100 + (change in {"append", "duplicate"})
+    )
+    assert build(store)["indexed_pages"] == 0
+    compare_full(store)
+
+
+def test_changed_first_section_replaces_the_entire_suffix(store):
+    log = store / "wiki/log.md"
+    log.write_text(_journal(85))
+    build(store)
+    log.write_text("# First\nnewpage\n" + _journal(85))
+    result = build(store)
+    assert result["retained_chunks"] == 0
+    assert result["computed"] == 1
+    compare_full(store)
+
+
+def test_builder_migration_is_one_exact_direction_only():
+    from scripts import refresh_compatibility as compat
+
+    assert compat.compatible_contract(compat._FROM, compat._TO)
+    assert compat.compatible_contract(compat._PREFIX, compat._TO)
+    assert compat.compatible_contract(compat._BULK_FTS, compat._TO)
+    assert not compat.compatible_contract(compat._TO, compat._BULK_FTS)
+    assert not compat.compatible_contract(compat._PREFIX, compat._BULK_FTS)
+    assert not compat.compatible_contract(compat._TO, compat._PREFIX)
+    assert not compat.compatible_contract(compat._FROM, compat._PREFIX)
+    assert not compat.compatible_contract(compat._TO, compat._FROM)
+    assert not compat.compatible_contract(compat._FROM, "unreviewed change")
+    assert not compat.compatible_contract("unreviewed change", compat._TO)
+
+
+def test_migration_checks_the_original_schema_and_inventory(store, monkeypatch):
+    from scripts import incremental_search as inc
+    from scripts import refresh_compatibility as compat
+
+    build(store)
+    current = inc._contract()
+    monkeypatch.setattr(compat, "_FROM", current)
+    monkeypatch.setattr(compat, "_TO", "next")
+    monkeypatch.setattr(inc, "_contract", lambda: "next")
+    db = store / "data/search.sqlite"
+    with connect(db) as con:
+        with build_snapshot.capture_build_inputs(store) as snap:
+            info = inc.plan(
+                str(db),
+                snap.path,
+                snap.stamp(),
+                con,
+                builder.read_index_identity(con),
+                inc.generation_of(db),
+            )
+            assert info.patch
+    db.chmod(0o600)
+    with closing(sqlite3.connect(db)) as con:
+        con.execute("UPDATE refresh_sources SET chunks=chunks+1")
+        con.commit()
+    db.chmod(0o444)
+    assert build(store)["refresh"] == "full"
+
+
+def test_bulk_fts_matches_per_row_scores_and_commits(store, monkeypatch):
+    """Use the old row-at-a-time insertion as an independent FTS reference."""
+    (store / "wiki/p3.md").write_text(
+        "# Orchard\n\nFresh apple apples.\n\n"
+        "## Cold store\n\nCafé, apple, apples and چهار.\n\n"
+        "## Cold store\n\nCafé, apple, apples and چهار."
+    )
+    monkeypatch.setattr(builder, "COMMIT_EVERY", 3)
+    assert build(store)["refresh"] == "full"
+    db = store / "data/search.sqlite"
+    with connect(db) as built, closing(sqlite3.connect(":memory:")) as baseline:
+        builder._create_schema(baseline.cursor())
+        for row in built.execute(
+            "SELECT rowid,chunk_id,heading,text FROM chunks ORDER BY rowid"
+        ):
+            baseline.execute(
+                "INSERT INTO chunks(rowid,chunk_id,heading,text) VALUES (?,?,?,?)", row
+            )
+            baseline.execute(
+                "INSERT INTO chunks_fts(rowid,chunk_id,heading,text) VALUES (?,?,?,?)", row
+            )
+            if row[0] % 3 == 0:
+                baseline.commit()
+        baseline.commit()
+        for expr in ('"cold store"', "apples", "cafe OR چهار", "common OR section"):
+            sql = (
+                "SELECT rowid,bm25(chunks_fts) FROM chunks_fts "
+                "WHERE chunks_fts MATCH ? ORDER BY rowid"
+            )
+            expected = baseline.execute(sql, (expr,)).fetchall()
+            assert expected and built.execute(sql, (expr,)).fetchall() == expected
+
+    # Removing results that came from the bulk path must still work through
+    # the external-content FTS5 deletion protocol on the next publication.
+    (store / "wiki/p3.md").write_text("# Replacement\n\nnew harvest")
+    assert build(store)["refresh"] == "incremental"
+    with connect(db) as built:
+        assert built.execute(
+            "SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH 'apples'"
+        ).fetchone() == (0,)
+    compare_full(store)
+
+
+def test_reused_vectors_share_one_read_transaction(store):
+    build(store)
+    db = store / "data/search.sqlite"
+    with closing(builder._PriorIndex(str(db))) as prior:
+        assert prior.connection.in_transaction
+        ids = prior.connection.execute("SELECT chunk_id FROM embeddings LIMIT 2").fetchall()
+        assert len(ids) == 2
+        for (chunk_id,) in ids:
+            assert prior.get(chunk_id) is not None
+            assert prior.connection.in_transaction

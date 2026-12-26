@@ -8,7 +8,9 @@ writes.
 """
 from __future__ import annotations
 
+import errno
 import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -45,22 +47,61 @@ def view_for_snapshot(path, project: str) -> StoreView:
     return StoreView(path, path / "search.sqlite", project)
 
 
+def decision_exists(view: StoreView, slug: str) -> bool:
+    """A query can be longer than the filesystem's limit for one filename."""
+    try:
+        return (Path(view.root) / "wiki" / "decisions" / f"{slug}.md").is_file()
+    except OSError as exc:
+        if exc.errno != errno.ENAMETOOLONG:
+            raise
+        return False
+
+
 def _front(path: Path) -> dict:
+    """Read bounded metadata from a regular page without following links."""
     out = {}
     try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            if fh.readline().strip() != "---":
-                return out
-            for _ in range(_FRONT_MAX_LINES):
-                line = fh.readline()
-                if not line or line.strip() == "---":
-                    break
-                key, sep, value = line.partition(":")
-                if sep and key and not key.startswith((" ", "\t", "-")):
-                    out[key.strip()] = value.strip().strip('"').strip("'")
+        flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+        # Callers only pass root/wiki/{claims,sources}/NAME.md. Open
+        # components relative to the pinned root to reject a parent swap.
+        fd = os.open(path.parents[2], flags | os.O_DIRECTORY)
+        try:
+            for part in path.parts[-3:-1]:
+                child = os.open(part, flags | os.O_DIRECTORY, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            with os.fdopen(os.open(path.name, flags, dir_fd=fd), "rb") as fh:
+                if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                    return {}
+                # A short complete header does not require decoding a 64 KiB body.
+                # Only stop on a full delimiter line, retaining the exact 64 KiB
+                # fallback for long, unterminated and unusual metadata.
+                head = fh.read(4096)
+                if len(head) == 4096 and b"\n---\n" not in head and b"\n---\r\n" not in head:
+                    head += fh.read(65536 - len(head))
+                lines = head.decode("utf-8", "replace").splitlines()
+        finally:
+            os.close(fd)
     except OSError:
-        pass
+        return {}
+    if not lines or lines[0].strip() != "---":
+        return {}
+    for line in lines[1:_FRONT_MAX_LINES + 1]:
+        if line.strip() == "---":
+            break
+        key, sep, value = line.partition(":")
+        if sep and key and not key.startswith((" ", "\t", "-")):
+            out[key.strip()] = value.strip().strip('"').strip("'")
     return out
+
+
+def _key_pages(base: Path):
+    """Ignore redirected key directories, aliases and special files."""
+    if base.parent.is_symlink() or base.is_symlink() or not base.is_dir():
+        return
+    for page in sorted(base.glob("*.md")):
+        if not page.is_symlink() and page.is_file():
+            yield page
 
 
 def _dir_key(*dirs: Path) -> tuple:
@@ -129,9 +170,7 @@ def _claim_map(view: StoreView) -> dict:
 
     def build():
         out = {}
-        if not base.is_dir():
-            return out
-        for path in sorted(base.glob("*.md")):
+        for path in _key_pages(base):
             fm = _front(path)
             rel = f"wiki/claims/{path.name}"
             status = fm.get("status") or None
@@ -148,9 +187,7 @@ def _hash_map(view: StoreView) -> dict:
 
     def build():
         out = {}
-        if not base.is_dir():
-            return out
-        for path in sorted(base.glob("*.md")):
+        for path in _key_pages(base):
             h = _front(path).get("hash", "").lower()
             if h:
                 out.setdefault(h, f"wiki/sources/{path.name}")
@@ -160,7 +197,7 @@ def _hash_map(view: StoreView) -> dict:
 
 
 def _allowed(view: StoreView, pages) -> tuple:
-    kept = tuple(p for p in pages if readable_target(p, root=view.root) is not None)
+    kept = allowed_page_list(view, pages)
     return kept, len(pages) - len(kept)
 
 
@@ -177,14 +214,20 @@ def resolve(ctx, view: StoreView, r) -> Resolution:
         pages, dropped = _allowed(view, tuple(dict.fromkeys(p for p, _ in found)))
         # Re-read the status from the page itself: the cached map is stamped by directory
         # mtimes, and an in-place rewrite (superseded, retracted) does not move them.
-        statuses = [_front(Path(view.root) / p).get("status") or None for p in pages]
+        current = {}
+        for page in pages:
+            name = Path(view.root) / page
+            fm = _front(name)
+            if any(k in (name.stem, fm.get("claim_id"), fm.get("legacy_id")) for k in r.keys):
+                current[page] = fm.get("status") or None
+        pages = tuple(current)
+        statuses = list(current.values())
         from scripts.claim_visibility import NONCURRENT
         status = next((s for s in statuses if s in NONCURRENT), statuses[0] if statuses else None)
         return Resolution("hit" if pages else "miss", pages, dropped, status)
 
     if r.query_class == "exact_identifier" and r.key_kind == "decision":
-        candidates = tuple(f"wiki/decisions/{k}.md" for k in r.keys
-                           if (Path(view.root) / "wiki" / "decisions" / f"{k}.md").is_file())
+        candidates = tuple(f"wiki/decisions/{k}.md" for k in r.keys if decision_exists(view, k))
         pages, dropped = _allowed(view, candidates)
         return Resolution("hit" if pages else "miss", pages, dropped)
 
@@ -200,8 +243,12 @@ def resolve(ctx, view: StoreView, r) -> Resolution:
         if not matches:
             return Resolution("miss", ())
         pages, dropped = _allowed(view, matches[:MAX_AMBIGUOUS])
+        pages = tuple(
+            page for page in pages
+            if _front(Path(view.root) / page).get("hash", "").lower().startswith(r.keys)
+        )
         if not pages:
             return Resolution("miss", (), dropped)
-        return Resolution("ambiguous" if len(matches) > 1 else "hit", pages, dropped)
+        return Resolution("ambiguous" if len(pages) > 1 else "hit", pages, dropped)
 
     return Resolution("n/a", ())

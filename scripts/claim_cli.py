@@ -223,7 +223,7 @@ def dispatch(args) -> int:
                          method=args.method, spo=_triple(args), region=_region(args))
             from scripts.memory import append_claim_log
             append_claim_log(cid, args.source)
-            state = cl.current().get(cid)
+            state = cl.current(claim_id=cid).get(cid)
             print(f"Created {cp.page_path(state) if state else cid}")
             print(json.dumps({"claim_id": cid}))
         elif action == "supersede":

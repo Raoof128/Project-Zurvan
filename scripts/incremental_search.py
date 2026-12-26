@@ -15,6 +15,7 @@ from typing import Iterator
 from scripts import chunk, knowledge_scope, sqlite_publish
 from scripts.embed import EmbeddingIdentity
 from scripts.immutable_bytes import clone_file
+from scripts.refresh_compatibility import compatible_contract
 
 # Bump when the source inventory, chunk identity or FTS layout changes.
 FORMAT = 1
@@ -70,15 +71,20 @@ def _inventory(root: Path) -> dict[str, str]:
     # newest indexed chunk. Keep touches visible and hash every frozen file
     # independently to catch equal-size replacements with preserved times.
     out = {}
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     for rel in chunk.scan_markdown_files(root, strict=True):
-        path = root / rel
-        with path.open("rb") as stream:
-            info = os.fstat(stream.fileno())
+        fd = os.open(os.path.join(root, rel), flags)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("expected a regular Markdown input")
             digest = hashlib.sha256()
-            while block := stream.read(128 * 1024):
+            while block := os.read(fd, 128 * 1024):
                 digest.update(block)
             mode = stat.S_IMODE(info.st_mode)
             out[rel] = f"{mode:o}:{info.st_mtime_ns}:{digest.hexdigest()}"
+        finally:
+            os.close(fd)
     return out
 
 
@@ -94,6 +100,9 @@ class Refresh:
     insert: set[str] = field(default_factory=set)
     counts: Counter[str] = field(default_factory=Counter)
     copy_method: str | None = None
+    # Raw input offsets include duplicate chunks that INSERT OR IGNORE elides.
+    skip: dict[str, int] = field(default_factory=dict)
+    retained: int = 0
 
     def check(self) -> None:
         if generation_of(self.destination) != self.generation:
@@ -115,7 +124,8 @@ class Refresh:
     def chunks(self, root: Path) -> Iterator[dict]:
         for path in self.inputs:
             if path in self.insert:
-                yield from chunk.extract_chunks_from_markdown(path, base_dir=root)
+                entries = chunk.extract_chunks_from_markdown(path, base_dir=root)
+                yield from entries[self.skip.get(path, 0) :]
 
     def stamp(self, con: sqlite3.Connection) -> dict:
         inventory = {path: [digest, self.counts[path]] for path, digest in self.inputs.items()}
@@ -169,7 +179,7 @@ def plan(
                 and meta["built_from_manifest"] != stamp["built_from_manifest"]
             )
             or meta["embedding_identity"] != identity.to_json()
-            or meta["refresh_contract"] != state.contract
+            or not compatible_contract(meta["refresh_contract"], state.contract)
             or meta["refresh_schema"] != _schema(prior)
             or prior.execute("PRAGMA journal_mode").fetchone() != ("delete",)
         ):
@@ -201,27 +211,70 @@ def worthwhile(changed: int, total: int) -> bool:
     return changed <= max(8, total // 8)
 
 
-def remove_pages(con: sqlite3.Connection, paths: set[str]) -> dict[str, str]:
-    # Remember only IDs and hashes. The read-only prior still owns the vector
-    # and text, so a rename can reuse its embedding without copying provenance.
+def _keep_prefix(con: sqlite3.Connection, path: str, root: Path, refresh: Refresh) -> int:
+    """Keep an identical leading sequence. Tail rows must be inserted in source order."""
+    if path not in refresh.insert:
+        return 0
+    old = con.execute("SELECT chunks FROM refresh_sources WHERE path=?", (path,)).fetchone()
+    if not old or old[0] < 64:
+        # Avoid parsing short pages twice. Parsing a long page twice keeps
+        # memory bounded by one page, even for many simultaneous log edits.
+        return 0
+    previous = con.execute(
+        """SELECT rowid,chunk_id,heading,text,content_hash FROM chunks
+           WHERE source_path=? ORDER BY rowid""",
+        (path,),
+    )
+    seen = set()
+    last = 0
+    try:
+        for offset, item in enumerate(chunk.extract_chunks_from_markdown(path, base_dir=root), 1):
+            cid = item["chunk_id"]
+            if cid in seen:
+                continue
+            row = previous.fetchone()
+            if row is None or row[1:] != (cid, item["heading"], item["text"], item["content_hash"]):
+                break
+            last = row[0]
+            seen.add(cid)
+            refresh.skip[path] = offset
+            indexed_at = item["indexed_at"]
+    finally:
+        previous.close()
+    if last:
+        # Status readers compare source mtimes with the newest indexed row.
+        # A pure touch or truncation might not insert any new rows.
+        con.execute("UPDATE chunks SET indexed_at=? WHERE rowid=?", (indexed_at, last))
+        refresh.counts[path] = len(seen)
+        refresh.retained += len(seen)
+    return last
+
+
+def remove_pages(con: sqlite3.Connection, refresh: Refresh, root: Path) -> dict[str, str]:
+    # The read-only prior still owns the old text and vectors. Preserve only
+    # the IDs and hashes needed for verified reuse across a move or edit.
     removed = {}
-    # External-content FTS5 needs the old indexed values including heading,
-    # before deleting the content. Reinsert a whole edited page in source
-    # order so first-chunk selection remains independent of global rowid gaps.
-    for path in sorted(paths):
+    for path in sorted(refresh.remove):
+        last = _keep_prefix(con, path, root, refresh)
+        params = (path, last)
         removed.update(
-            con.execute("SELECT content_hash,chunk_id FROM chunks WHERE source_path=?", (path,))
+            con.execute(
+                "SELECT content_hash,chunk_id FROM chunks WHERE source_path=? AND rowid>?", params
+            )
         )
+        # External-content FTS5 needs the old values before deleting the content.
         con.execute(
             """INSERT INTO chunks_fts(chunks_fts,rowid,chunk_id,heading,text)
-                       SELECT 'delete',rowid,chunk_id,heading,text FROM chunks WHERE source_path=?""",
-            (path,),
+               SELECT 'delete',rowid,chunk_id,heading,text FROM chunks
+               WHERE source_path=? AND rowid>?""",
+            params,
         )
         con.execute(
-            "DELETE FROM embeddings WHERE chunk_id IN (SELECT chunk_id FROM chunks WHERE source_path=?)",
-            (path,),
+            """DELETE FROM embeddings WHERE chunk_id IN
+               (SELECT chunk_id FROM chunks WHERE source_path=? AND rowid>?)""",
+            params,
         )
-        con.execute("DELETE FROM chunks WHERE source_path=?", (path,))
+        con.execute("DELETE FROM chunks WHERE source_path=? AND rowid>?", params)
         con.execute("DELETE FROM refresh_sources WHERE path=?", (path,))
     con.execute("DROP TABLE index_meta")
     return removed
@@ -230,11 +283,12 @@ def remove_pages(con: sqlite3.Connection, paths: set[str]) -> dict[str, str]:
 def validate(con: sqlite3.Connection, refresh: Refresh) -> None:
     if con.execute("PRAGMA foreign_key_check").fetchone() is not None:
         raise RuntimeError("foreign key check failed on search candidate")
-    # Both tables allocate a row together. Check that invariant before
-    # constructing the dense Rust matrix from potentially sparse rowids.
+    # Both unique chunk_id indexes already carry rowids. Compare the ID
+    # and rowid pair there, without probing a large text page for every
+    # vector in effectively random order. Null and missing IDs also fail.
     if con.execute(
-        """SELECT 1 FROM embeddings e LEFT JOIN chunks c ON c.rowid=e.rowid
-                      WHERE c.chunk_id IS NULL OR c.chunk_id!=e.chunk_id LIMIT 1"""
+        """SELECT 1 FROM embeddings e LEFT JOIN chunks c ON c.chunk_id=e.chunk_id
+           WHERE c.rowid IS NULL OR c.rowid!=e.rowid LIMIT 1"""
     ).fetchone():
         raise RuntimeError("embedding row mapping disagrees with chunks")
     # COUNT(*) and the rank-zero FTS check cannot detect stale postings.
@@ -245,11 +299,8 @@ def validate(con: sqlite3.Connection, refresh: Refresh) -> None:
 
 
 def stream_cache(con: sqlite3.Connection, cache) -> None:
-    # Rust packs a dense matrix in embedding-row order and stores actual
-    # chunk rowids in its tail. Neither SQLite table has to be dense.
-    rows = con.execute(
-        """SELECT e.chunk_id,c.rowid,e.vector FROM embeddings e
-                      JOIN chunks c ON c.rowid=e.rowid AND c.chunk_id=e.chunk_id ORDER BY e.rowid"""
-    )
+    # validate() proved both rowids and IDs agree in this transaction.
+    # Stream only the vector table. Its rowids can have gaps.
+    rows = con.execute("SELECT chunk_id,rowid,vector FROM embeddings ORDER BY rowid")
     for ordinal, (cid, rowid, blob) in enumerate(rows, 1):
         cache.append(cid, rowid, ordinal, blob)

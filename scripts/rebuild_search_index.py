@@ -79,6 +79,10 @@ class _PriorIndex:
             conn = sqlite3.connect(Path(db_path).absolute().as_uri() + "?mode=ro", uri=True)
             from scripts.vec_storage import load_extension
             load_extension(conn)
+            # Repeated lookups share one read snapshot of the prior inode.
+            # Otherwise each chunk reopens a read transaction and probes the
+            # filesystem for journals even when the prior is immutable.
+            conn.execute("BEGIN")
             conn.execute("SELECT 1 FROM embeddings LIMIT 1")
         except (sqlite3.Error, OSError):
             if conn is not None:
@@ -377,7 +381,8 @@ def _rebuild_locked(db_path, root, snapshot, probe, prepare_cache, path_index, i
     if refresh:
         result.update(refresh="incremental" if refresh.patch else "full",
                       reason=refresh.reason, indexed_pages=len(refresh.insert),
-                      removed_pages=len(refresh.remove), copy_method=refresh.copy_method)
+                      removed_pages=len(refresh.remove), copy_method=refresh.copy_method,
+                      retained_chunks=refresh.retained)
         print(json.dumps(result, sort_keys=True))
     return result
 
@@ -401,7 +406,10 @@ def _build(build_path: str, root, reusable: _PriorIndex, current_identity: Embed
     reused = computed = indexed = 0
     try:
         vec_storage.load_extension(conn)
+        # A long append otherwise churns SQLite's small default page cache
+        # for each B-tree and FTS update. This is a connection-local ceiling.
         if patch:
+            conn.execute("PRAGMA cache_size=-65536")
             # This independent clone has one owner. SQLite may map existing
             # pages for FTS verification and cache reads. Writes still go
             # through its pager and rollback journal.
@@ -412,7 +420,7 @@ def _build(build_path: str, root, reusable: _PriorIndex, current_identity: Embed
             conn.execute("PRAGMA foreign_keys=ON")
             conn.execute("BEGIN IMMEDIATE")
         if patch:
-            removed = inc.remove_pages(conn, refresh.remove)
+            removed = inc.remove_pages(conn, refresh, root or PROJECT_ROOT)
             indexed = reused = sum(refresh.counts.values())
         else:
             _create_schema(cursor)
@@ -429,10 +437,11 @@ def _build(build_path: str, root, reusable: _PriorIndex, current_identity: Embed
                 continue
 
             chunk_rowid = cursor.lastrowid
-            cursor.execute("""
-                INSERT INTO chunks_fts (rowid, chunk_id, heading, text)
-                VALUES (last_insert_rowid(), ?, ?, ?)
-            """, (c['chunk_id'], c['heading'], c['text']))
+            if patch:
+                cursor.execute("""
+                    INSERT INTO chunks_fts (rowid, chunk_id, heading, text)
+                    VALUES (last_insert_rowid(), ?, ?, ?)
+                """, (c['chunk_id'], c['heading'], c['text']))
 
             # Reuse the stored vector for unchanged chunks — embedding is the
             # expensive step with real providers.
@@ -478,6 +487,11 @@ def _build(build_path: str, root, reusable: _PriorIndex, current_identity: Embed
                 conn.commit()
                 print(f"  indexed {indexed} chunks (reused {reused}, computed {computed})",
                       flush=True)
+        if not patch:
+            # Populate external-content FTS from the completed private table.
+            # SQLite reads the same rowids, headings and text in rowid order.
+            # Incremental builds must instead update their existing postings.
+            cursor.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('rebuild')")
         # Bulk-build on the private candidate. SQLite orders equal source
         # paths by rowid, preserving the original chunk insertion order.
         if path_index and not patch:

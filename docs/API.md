@@ -61,6 +61,20 @@ python scripts/cli.py context --topic "vector search" --hybrid --max-per-source 
 
 Inspect `zurvan knowledge status` and `zurvan refresh status`. See [refresh](TESTING.md#automatic-refresh-after-log-edits) for publication and retries. For opt-in Python planning use `zurvan search "docs/API.md" --plan --json`. MCP accepts named tool arguments, with the schema advertised by each server.
 
+### Planned search
+
+Use `zurvan_search` with the following arguments when the connected server advertises `plan` in `tools/list`.
+
+```json
+{"query": "docs/API.md", "hybrid": true, "limit": 10, "plan": true}
+```
+
+Both servers default to `plan=false`. The opt-in planner accepts up to 4,096 characters without NUL, 32 distinct resolver keys and a limit of 1 to 50. It uses the configured store and selected index. It rejects `hybrid=false`. An older server may ignore unknown arguments. Require the structured fields before treating a result as planned.
+
+Check `isError` first. Then read `structuredContent.status`, `route`, `resolver` and `claim_status`. A missing authoritative key gives `not_found`. A historical claim gives `not_current`. Related matches can accompany either status. A `degraded` result may omit a lane or a page. Check the revision stamp and use `zurvan_claim_show` for authoritative claim state.
+
+`chunk_ids` and `tiers` give the ordered shortlist. T0 resolves keys and paths, T1 verifies literals and hash prefixes, and T2 uses hybrid ranking. A literal matching more than half the result limit goes below the hybrid list. `t1_selective`, `policy_id` and `rules_fired` explain routing. The text preview in `result` is length limited. Open the cited page to verify the evidence. The [local evidence compiler](context-compiler.md) provides a separate CLI for token-budgeted quotes.
+
 ### Writing Memory
 
 Use only authorized writes. Replace the project, source and evidence with verified values from the target store. A leading `--project` selects the workspace, while the decision flag below declares its subject.

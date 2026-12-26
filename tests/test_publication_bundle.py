@@ -35,3 +35,29 @@ def test_create_bundle(tmp_path, monkeypatch):
     b_zip = create_bundle("report-bundle", fmt="zip")
     assert b_zip.is_file()
     assert b_zip.suffix == ".zip"
+
+
+def test_bundle_checks_once_preserves_prior_output_and_accepts_yaml(tmp_path, monkeypatch):
+    from unittest.mock import patch
+    from scripts.publication_export import inspect_report
+
+    monkeypatch.setenv("ZURVAN_CONFIG_DIR", str(tmp_path))
+    src = tmp_path / "reports/report-orchard/report.json"
+    src.parent.mkdir(parents=True)
+    data = {
+        "report_id": "report-orchard", "redaction_status": "redacted",
+        "topic": "tags:\norchard", "citations": [], "template": "digest",
+        "claims": [], "warnings": [], "created_at": "2026-12-27",
+    }
+    src.write_text(json.dumps(data))
+    with patch("scripts.publication_export.inspect_report", wraps=inspect_report) as read:
+        out = create_bundle("report-orchard")
+        assert read.call_count == 1
+    manifest = (out / "manifest.json").read_bytes()
+    assert create_bundle("report-orchard", "zip").is_file()
+    assert (out / "manifest.json").read_bytes() == manifest
+    data["topic"] = r"C:\private\note.md"
+    src.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="audit"):
+        create_bundle("report-orchard")
+    assert (out / "manifest.json").read_bytes() == manifest

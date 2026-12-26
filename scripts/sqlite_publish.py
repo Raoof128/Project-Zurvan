@@ -20,9 +20,11 @@ Knows nothing about which stores exist. `rebuild_search_index` and
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 
+import errno
 import fcntl
 import glob
 import os
+import re
 import sqlite3
 import stat
 from pathlib import Path
@@ -46,6 +48,16 @@ def build_path_for(canonical) -> str:
     return f"{canonical}{BUILD_SUFFIX}{os.getpid()}"
 
 
+def _build_entries(canonical) -> Iterator[tuple[str, int]]:
+    """Match the entire suffix, even when a neighbour repeats the prefix."""
+    prefix = f"{canonical}{BUILD_SUFFIX}"
+    for path in glob.iglob(glob.escape(prefix) + "*"):
+        suffix = path.removeprefix(prefix)
+        match = re.fullmatch(r"([1-9][0-9]{0,9})(?:-journal|-wal|-shm)?", suffix)
+        if match and int(match[1]) <= 2**31 - 1:
+            yield path, int(match[1])
+
+
 @contextmanager
 def writer(canonical, kind: str, snapshot=None) -> Iterator[None]:
     """Serialize builders from before their sweep through publication and cleanup.
@@ -64,12 +76,10 @@ def writer(canonical, kind: str, snapshot=None) -> Iterator[None]:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
-            candidates = glob.glob(f"{glob.escape(str(path))}{BUILD_SUFFIX}*")
-            pids = {p.rsplit(BUILD_SUFFIX, 1)[1].split("-", 1)[0] for p in candidates}
-            owners = ", ".join(sorted(p for p in pids if p.isdecimal())) or "unknown"
+            pids = {pid for _, pid in _build_entries(path)}
+            owners = ", ".join(map(str, sorted(pids))) or "unknown"
             raise RuntimeError(f"another {kind} build is already running (pid {owners})") from error
-        if any(os.path.lexists(str(path) + suffix) for suffix in SIDECARS):
-            raise PublicationError(f"{kind} index has a sidecar")
+        assert_no_sidecars(path)
         if path.is_symlink():
             raise PublicationError(f"refusing symlinked {kind} index")
         if snapshot is not None and path.exists():
@@ -103,31 +113,22 @@ def sweep_abandoned_builds(canonical) -> set:
     `rebuild_search_index` on 2026-09-28 so the graph shares it.
     """
     live_builders: set = set()
-    for path in glob.glob(f"{glob.escape(str(canonical))}{BUILD_SUFFIX}*"):
-        # SQLite's own sidecars are named `<db>-journal` / `-wal` / `-shm`, so
-        # the pid is the LEADING integer of the suffix, not the whole of it.
-        # Parsing the whole suffix made a live rebuild's journal look ownerless
-        # and deletable, which would corrupt that build.
-        suffix = path.rsplit(BUILD_SUFFIX, 1)[-1]
-        digits = ""
-        for ch in suffix:
-            if not ch.isdigit():
-                break
-            digits += ch
-        pid = int(digits) if digits else None
-        if pid is not None and pid != os.getpid():
-            try:
-                os.kill(pid, 0)
-                live_builders.add(pid)
-                continue  # a live build owns this file
-            except (OSError, ProcessLookupError):
-                pass
-        if pid != os.getpid():
+    for path, pid in _build_entries(canonical):
+        if pid == os.getpid():
+            continue
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
             try:
                 os.remove(path)
                 print(f"  discarded abandoned build file {os.path.basename(path)}")
             except OSError:
                 pass
+            continue
+        except OSError:
+            # EPERM and transient probe errors do not rule out a live owner.
+            pass
+        live_builders.add(pid)
     return live_builders
 
 
@@ -142,13 +143,22 @@ def discard_build(build_path) -> None:
             pass
 
 
-def assert_publishable(build_path, integrity=True) -> None:
-    """The file must BE the database (design §4.3), and a whole one."""
+def assert_no_sidecars(build_path) -> None:
+    """A dangling link also occupies a name SQLite could open for recovery."""
     for suffix in SIDECARS:
-        if os.path.exists(f"{build_path}{suffix}"):
+        try:
+            os.lstat(f"{build_path}{suffix}")
+        except FileNotFoundError:
+            continue
+        else:
             raise PublicationError(
                 f"{os.path.basename(build_path)} has a {suffix.lstrip('-')} "
                 "sidecar: its committed state is not all in the file")
+
+
+def assert_publishable(build_path, integrity=True) -> None:
+    """The file must BE the database (design §4.3), and a whole one."""
+    assert_no_sidecars(build_path)
     # Measured: real corruption makes the PRAGMA itself raise
     # `DatabaseError: database disk image is malformed` rather than return
     # rows, so every sqlite3 error here is a refusal to publish.
@@ -177,14 +187,19 @@ def assert_publishable(build_path, integrity=True) -> None:
 def _fsync_file(path) -> None:
     """`F_FULLFSYNC` where it exists: on macOS plain `fsync` does not flush the
     drive's cache."""
-    fd = os.open(path, os.O_RDONLY)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     try:
         if hasattr(fcntl, "F_FULLFSYNC"):
             try:
                 fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
                 return
-            except OSError:
-                pass
+            except OSError as exc:
+                # A weaker flush cannot repair an I/O or capacity error.
+                if exc.errno not in (
+                    errno.EINVAL, errno.ENOTTY, errno.ENOTSUP, errno.ENOSYS,
+                    errno.EOPNOTSUPP,
+                ):
+                    raise
         os.fsync(fd)
     finally:
         os.close(fd)
@@ -196,6 +211,16 @@ def _fsync_dir(path) -> None:
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def _candidate_identity(path, *, sealed: bool = False) -> tuple[int, int, int, int]:
+    """Detect accidental swaps across validation and the pre-rename hook."""
+    info = os.lstat(path)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise PublicationError("expected a regular, unshared candidate file")
+    if sealed and stat.S_IMODE(info.st_mode) != PUBLISHED_MODE:
+        raise PublicationError("candidate permissions changed before publication")
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
 def publish(build_path, canonical, integrity=True, *, timings: dict | None = None,
@@ -212,12 +237,20 @@ def publish(build_path, canonical, integrity=True, *, timings: dict | None = Non
             "a build must be a sibling of the canonical file: os.replace is "
             "atomic only within one directory")
     start = perf_counter()
+    candidate = _candidate_identity(build_path)
     assert_publishable(build_path, integrity=integrity)
+    if _candidate_identity(build_path) != candidate:
+        raise PublicationError("candidate changed during validation")
     validated = perf_counter()
     _fsync_file(build_path)
     _chmod(build_path, PUBLISHED_MODE)
     if before_replace is not None:
         before_replace()
+    # A sidecar may have appeared during a long validation or cache build.
+    assert_no_sidecars(build_path)
+    assert_no_sidecars(canonical)
+    if _candidate_identity(build_path, sealed=True) != candidate:
+        raise PublicationError("candidate changed before publication")
     _replace(build_path, canonical)
     _fsync_dir(canonical_dir)
     if timings is not None:
@@ -232,7 +265,10 @@ def assert_published_immutable(canonical) -> None:
     means either it predates this protocol or someone chmodded it back, and in
     both cases a hardlink to it could stop being a snapshot.
     """
-    mode = stat.S_IMODE(os.stat(canonical).st_mode)
+    info = os.lstat(canonical)
+    if not stat.S_ISREG(info.st_mode):
+        raise PublicationError("expected a regular published file")
+    mode = stat.S_IMODE(info.st_mode)
     if mode & (stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH):
         raise PublicationError(
             f"{os.path.basename(canonical)} is writable (mode {oct(mode)}); a "

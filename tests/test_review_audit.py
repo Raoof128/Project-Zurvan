@@ -67,3 +67,19 @@ def test_audit_report(tmp_path, monkeypatch):
     
     audit = audit_report("report-audit")
     assert audit["status"] == "warn"
+
+
+def test_json_line_break_is_not_a_drive_but_nested_secrets_still_fail():
+    import json
+
+    data = {"claims": [{"excerpt": "tags:\n  - orchard\nnotes:\tfield"}]}
+    assert _check_secrets(json.dumps(data), encoded=True) == []
+    for value, phrase in [
+        (r"C:\Users\local\notes", "absolute path"),
+        ("/home/user/private", "absolute path"),
+        ("user@example.invalid", "Email address"),
+        ("token=abcdefghijklmnop", "Token-like"),
+    ]:
+        data["claims"][0]["excerpt"] = value
+        assert phrase in _check_secrets(json.dumps(data), encoded=True)[0]
+    assert _check_secrets(json.dumps({"token": "abcdefghijklmnop"}), encoded=True)

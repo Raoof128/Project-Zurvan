@@ -70,7 +70,12 @@ def is_authoritative(target, root=None) -> bool:
     return len(rel.parts) < 2 or rel.parts[1] not in DERIVED_SUBDIRS
 
 
-def authoritative_files(root=None) -> list:
+def _walk_error(error: OSError) -> None:
+    # A partial inventory must never authorize a new revision.
+    raise error
+
+
+def authoritative_paths(root=None) -> list[str]:
     """Every file whose bytes define the knowledge state.
 
     Broader than indexable Markdown — attachments count, because a snapshot
@@ -89,13 +94,20 @@ def authoritative_files(root=None) -> list:
     base = store_root(root)
     wiki = base / "wiki"
     out = []
-    for dirpath, dirnames, filenames in (os.walk(wiki) if wiki.is_dir() else ()):
+    tree = os.walk(wiki, onerror=_walk_error) if wiki.is_dir() else ()
+    for dirpath, dirnames, filenames in tree:
         if Path(dirpath) == wiki:
             dirnames[:] = [d for d in dirnames if d not in DERIVED_SUBDIRS]
         dirnames.sort()
-        for name in sorted(filenames):
-            out.append(Path(dirpath) / name)
+        # The manifest needs strings. Avoid constructing and immediately
+        # serializing a Path for every file on both sides of each mutation.
+        out.extend(os.path.join(dirpath, name) for name in sorted(filenames))
     claims = base.joinpath(*CLAIMS_DB_REL)
     if claims.is_file():
-        out.append(claims)
+        out.append(str(claims))
     return out
+
+
+def authoritative_files(root=None) -> list[Path]:
+    """Path objects for callers that work with files rather than manifest keys."""
+    return [Path(path) for path in authoritative_paths(root)]

@@ -371,3 +371,173 @@ Warm throughput by request time was 30.9 and 29.7 calls/s respectively. The firs
 **Follow-up.** A repeat on four replacement generations with 16 clients did not close the gap. A full sequential warm-up added 4.10 and 4.40 seconds and still left maximum first calls at 1.22 and 1.07 seconds. A separate prototype reused per-worker buffers. Across four groups its slowest first calls took 1.10–1.18 seconds. In a direct, alternating 20-pair comparison at synthetic revision 5, the combined first three calls had p95 of 491.72 ms with the original fused reader and 515.80 ms with reusable buffers. Neither additional change ships.
 
 **Decision.** Keep the release candidate separate. The 16-client results still exceed one second. This is a single-host development workload. True cold device reads, physical power interruption, device writes and representative Codex transport timing remain unqualified. Preserve the installed server, original ranking and ordinary full rebuild. A fresh synthetic lifecycle covers automatic log refresh through existing and fresh MCP clients with both generated vectors and offline MiniLM.
+
+## Reader follow-up, 27 December 2026
+
+**Decision.** Retain the existing scorer. An eight-row ARM NEON experiment
+transposed four columns at a time to preserve scalar accumulation order.
+The exact responses matched. Warm p95 and the isolated first query both
+regressed. The experimental code stayed outside the release.
+
+The [20 December method](#first-search-after-publication-20-december-2026)
+was repeated on a generated store using base `5e2ef9a`, baseline binary
+`8da4e16c`, 496,350 mock vectors, 16,776 pages, revision 2 and manifest
+`ba36bbaee537b41c5e6174165168a2f3a20ca4b6923310aa6c9415491c435b6e`.
+The warm comparison alternated two releases on 300 pairs after six excluded
+calls, eight Rayon workers, two Tokio workers. The replacement study used
+two Rayon workers, one Tokio worker and a common-term query. Both binaries
+saw the same replacement in alternating order. This is a separate workload
+from the December 20 result.
+
+| Workload | Baseline | Experiment |
+|---|---:|---:|
+| Warm median / p95, ms | 20.27 / 82.14 | 22.60 / 84.60 |
+| First after replacement, 20 pairs, median / p95, ms | 309.72 / 594.10 | 491.83 / 621.10 |
+| Second after replacement, p95, ms | 1,604.75 | 679.72 |
+| Third after replacement, p95, ms | 1,006.93 | 934.66 |
+| 16 readers per group, four replacements, slowest first call, ms | 3,906.47 | 3,292.88 |
+
+The loaded host had only 8 GiB of RAM. Both groups stayed open and other
+work ran concurrently. The 16-reader measurements are exploratory maxima
+and do not estimate a percentile. No cold-device or transport qualification
+is inferred. The response digest remained identical across replacement
+pairs. A warmed filesystem and APFS clones cannot establish power-loss
+durability or physical device writes.
+
+Use the [paired reader harness](../../TESTING.md#concurrent-readers-after-an-edit)
+for **actual one-page edits** on a fresh generated store. It times the write
+through completion of both publishers and rejects mixed generations or
+response drift. A two-round check with four clients per group and 256 mock
+vectors verified the harness. The [production workload checklist](#task-5--prove-the-release-and-recovery-path)
+remains open.
+
+### Reader and builder qualification, 27 December 2026
+
+For large pages the incremental builder now keeps the longest identical
+leading sequence in source order. See the [paired publication study](../../../CHANGELOG.md#incremental-publication)
+for the timing and integrity checks. Repeated calls in one process can
+also [reuse the parsed evidence tokenizer](../../evaluation/2026-12-27-z4-context-quality.md).
+
+The active Rust executable (`33e938ba`) and candidate (`a425d211`) read a
+generated 16,776-page, 496,350-chunk index. Revision 2 had manifest
+`e5064146faab2cd4534d0f9bd5fcd344ce7ac37a96316155fde832e8d5211a4b`.
+The store used 384-dimensional mock vectors. The candidate maps dense
+row IDs directly, uses a compact lookup when gaps are small, limits FTS
+partitions to available workers and reduces the macOS initial read
+buffer. Neither the scorer nor the query defaults changed.
+
+One reader per arm, six warmups, then 50 alternating pairs in each of
+six query classes gave 300 identical response pairs. A refresh was
+active on the same 8 GiB Mac. Times are milliseconds.
+
+| Warm hybrid query | Active | Candidate |
+|---|---:|---:|
+| Median | 92.26 | 93.20 |
+| p95 | 486.27 | 468.53 |
+| Worst | 7333.80 | 7493.68 |
+| Rare term p95 | 286.29 | 126.32 |
+| Broad query p95 | 820.86 | 2046.03 |
+
+The 150 ms warm target was missed. Query breadth and background work
+matter. This generated collection has a different term distribution
+from the December 20 run.
+
+For the replacement test, both groups stayed open. Each reader used two
+Rayon workers and one Tokio worker. The harness replaced the prepared
+database and cache with a new APFS clone of the same generation. It
+alternated which group went first, checking the complete response on
+each of three hybrid calls. The table gives the slowest reader in each
+16-reader group on the first call, in milliseconds.
+
+| Round | Active | Candidate |
+|---|---:|---:|
+| 1 | 2852 | 4071 |
+| 2 | 4850 | 4379 |
+| 3 | 4682 | 6128 |
+| 4 | 5529 | 4072 |
+
+All 384 completed responses matched. With four misses per arm, the
+second-slowest of 20 rounds could no longer meet the one-second limit.
+The run stopped to release memory. No percentile is reported for this
+partial series. Later exploratory calls overlapped heavy test activity.
+These are loaded-host diagnostics. This replacement procedure checks
+cache turnover, while the separate managed-edit harness checks correctness
+across revisions. Physical power-loss recovery remains open.
+
+#### Managed edits and cache invalidation
+
+A different test used 16 generated pages, 256 rows and deterministic
+384-dimensional vectors. Its initial revision was 1, manifest
+`86d65cffe4189690cd48dae9bc1c55570bc9fd4b4d7822e74911bfcc2f39dddb`.
+The [managed-edit harness](../../../scripts/bench_refresh_readers.py) made
+20 changes through revision 21. After each publication it checked three
+calls from each of 16 readers per arm. All 1,920 responses agreed between
+the active binary and `a425d211`. Each sample is the slowest client in
+that group. The table shows p95 in milliseconds over 20 samples.
+
+| Call after publication | Active | Candidate |
+|---|---:|---:|
+| First | 184.62 | 156.21 |
+| Second | 57.72 | 105.77 |
+| Third | 40.63 | 48.78 |
+
+This small test exercises invalidation. The two subsequent calls were
+slower at p95. It does not qualify the larger workload.
+
+#### Common terms in short disjunctions
+
+A later [reader change](../../../rust/zurvan-mcp/src/search/postings.rs)
+retains at most two compressed posting lists per generation. It uses the
+original expression to score overlapping rows. An 8,192-row debug
+microbenchmark alternated 20 pairs for each query shape, after a first
+call. With one common term plus a unique identifier, median keyword
+scoring fell from 203.72 to 11.56 ms. With about 90 other matches, the
+median fell from 230.22 to 32.85 ms. These measurements exclude semantic
+scanning, result assembly, IPC and first use.
+
+A follow-up on the [revision 3 scale input](../../../CHANGELOG.md#incremental-publication)
+compared `33e938ba` and `47478d81`. The two readers completed 22 semantic
+scans each including warmups before the run was interrupted to relieve
+memory pressure. Swap use exceeded 9 GiB and individual semantic scans
+took up to 19.41 and 21.22 seconds respectively. The run did not produce
+the planned 300 pairs. It cannot support a percentile or a release claim.
+
+An independent, smaller comparison used the 14,024 rows at revision 3
+of the [append study](../../../CHANGELOG.md#incremental-publication),
+manifest `87d2e9ca09e179e8629a76333d95fc2168a18ca0c604c8c31b1ec6aeba12a8dc`.
+Six warmups preceded 50 alternating pairs per class. Both processes used
+two Rayon workers and one Tokio worker. All 300 complete response pairs
+matched. The same Mac was busy with other tests. Times are milliseconds.
+
+| Query or statistic | Active | With postings |
+|---|---:|---:|
+| Pooled median | 13.67 | 10.77 |
+| Pooled p95 | 93.82 | 82.43 |
+| Worst | 168.18 | 677.11 |
+| Marker p95 | 64.95 | 62.98 |
+| Zone p95 | 50.07 | 76.18 |
+| Harvest or zone p95 | 117.88 | 53.20 |
+| Orchard or parcel p95 | 114.78 | 108.63 |
+| Orchard or marker p95 | 131.06 | 68.27 |
+| No matches in FTS p95 | 107.63 | 111.16 |
+
+Several disjunctions improved. Tail latency for a zone term, missing
+terms and the worst case increased. This result does not supersede the
+failed scale qualification. Retain the current installation.
+
+### Follow-up on 496,351 rows, 27 December 2026
+
+The [follow-up](../../audits/2026-12-27-reader-and-recovery.md) covers
+the source walk, seven refresh patterns, fresh launches, current and
+replacement generations, and 60 managed edits with the final candidate.
+At one and four readers p95 first calls took 520 and 847 ms. At 16 readers
+the first two maxima exceeded three seconds. Keep the current installation.
+
+### Concurrent macOS reader follow-up, 27 December 2026
+
+With 16 simultaneous readers the first-call p95 was 550 ms for identical requests. Distinct requests missed the one-second target with two Rayon workers per client. The [concurrent search study](../../audits/2026-12-27-concurrent-search.md)
+records the cost of preparing common terms, the storage conditions,
+the full response comparisons and the stopped runs. Keep both switches
+opt-in. A generated workload cannot establish application latency or
+qualify a new default. The protected adapter still needs an operator's
+sanitized failure stage.

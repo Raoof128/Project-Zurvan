@@ -1,6 +1,9 @@
 //! `zurvan_status` (port of `tool_zurvan_status` + `agent_workflow._index_staleness`)
 //! and the per-result revision stamp (design §7.8).
 
+#[cfg(target_os = "macos")]
+mod bulk;
+
 use crate::config::{readonly, Config};
 use crate::corpus::scan_markdown_files;
 use crate::search::Served;
@@ -66,6 +69,11 @@ fn compute_freshness(cfg: &Config, cache: &MetaCache) -> Freshness {
         }
         return Freshness::Unreadable;
     };
+    let _timing = crate::search::stage("freshness_walk");
+    #[cfg(target_os = "macos")]
+    if let Some(n) = bulk::count(&cfg.root, indexed_at) {
+        return Freshness::Newer(n);
+    }
     let root = cfg.root.clone();
     let stale = scan_markdown_files(&root)
         .par_iter()

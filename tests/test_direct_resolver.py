@@ -145,3 +145,59 @@ def test_view_paths(store):
 def test_any_noncurrent_key_status_is_reported(ctx, view):
     res = resolve(ctx, view, _r("clm_1111111111111111 and clm_0123456789abcdef"))
     assert res.status == "hit" and res.claim_status == "superseded" and len(res.pages) == 2
+
+
+def test_cached_keys_are_rechecked_after_in_place_edits(store, ctx, view):
+    claim = "clm_0123456789abcdef"
+    for query, key, path in (
+        (claim, claim, "wiki/claims/claim-0a1b2c3d.md"),
+        (FULL[:20], FULL, "wiki/sources/s1.md"),
+    ):
+        route_info = _r(query)
+        assert resolve(ctx, view, route_info).status == "hit"
+        page = store / path
+        page.write_text(page.read_text().replace(key, "removed"), encoding="utf-8")
+        assert resolve(ctx, view, route_info).status == "miss"
+
+
+def test_resolver_excludes_symlink_and_fifo_before_read(store, ctx, view, monkeypatch):
+    from scripts import direct_resolver
+
+    base = store / "wiki" / "sources"
+    (base / "aa-alias.md").symlink_to(base / "s1.md")
+    os.mkfifo(base / "aa-fifo.md")
+    original = direct_resolver._front
+
+    def guarded_read(path):
+        assert not path.name.startswith("aa-")
+        return original(path)
+
+    monkeypatch.setattr(direct_resolver, "_front", guarded_read)
+    assert resolve(ctx, view, _r(FULL)).pages == ("wiki/sources/s1.md",)
+
+
+def test_swapped_metadata_directory_is_not_followed(store):
+    from scripts.direct_resolver import _front
+
+    page = store / "wiki/sources/s1.md"
+    assert _front(page)["hash"] == FULL
+    previous = store / "moved"
+    page.parent.rename(previous)
+    page.parent.symlink_to(previous, target_is_directory=True)
+    assert _front(page) == {}
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("length", [128, 4093, 4096, 5000, 65536])
+def test_front_matter_fast_path_preserves_delimiter_and_cap(tmp_path, newline, length):
+    from scripts.direct_resolver import _front
+
+    page = tmp_path / "wiki/sources/test.md"
+    page.parent.mkdir(parents=True)
+    prefix = f"---{newline}name: "
+    text = prefix + "a" * (length - len(prefix)) + newline
+    text += f"hash: {FULL}{newline}---{newline}hash: body{newline}" + "x" * 70000
+    page.write_bytes(text.encode())
+    fields = _front(page)
+    assert fields.get("hash") == (None if length == 65536 else FULL)
+    assert len(fields["name"]) == length - len(prefix)

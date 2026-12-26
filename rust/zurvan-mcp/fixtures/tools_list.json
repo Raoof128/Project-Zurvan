@@ -26,6 +26,12 @@
       "minimum": 1,
       "title": "Limit",
       "type": "integer"
+     },
+     "plan": {
+      "default": false,
+      "description": "Opt in to exact routing with hybrid fill. Check status and route before using matches. Requires hybrid=true.",
+      "title": "Plan",
+      "type": "boolean"
      }
     },
     "required": [

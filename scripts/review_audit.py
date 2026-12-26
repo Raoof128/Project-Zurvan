@@ -1,35 +1,37 @@
-import os
 import json
 import re
-from pathlib import Path
 from typing import Dict, Any, List
 
 from scripts.report_compose import inspect_report, _get_reports_dir
 from scripts.review_safety import get_safe_report_path
 
-def _check_secrets(text: str) -> List[str]:
+def _check_secrets(text: str, *, encoded: bool = False) -> List[str]:
     failures = []
-    # Check absolute paths
-    if re.search(r'(?i)(?:[a-z]:\\|/Users/|/home/|/etc/|/var/)', text):
+    # JSON escapes each literal backslash twice. A single backslash in
+    # serialized 'tags:' followed by a newline is not a drive separator.
+    drive = r"[a-z]:\\\\" if encoded else r"[a-z]:\\"
+    if re.search(drive + r"|/Users/|/home/|/etc/|/var/", text, re.IGNORECASE):
         failures.append("Leaked absolute path detected in content.")
     
     # Check API keys/tokens basic heuristical checks
     if re.search(r'(?i)(?:api_key|token|secret|password)["\']?\s*[:=]\s*["\']?[a-zA-Z0-9_\-]{16,}', text):
         failures.append("Token-like secret detected in content.")
         
-    if re.search(r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}', text):
+    if "@" in text and re.search(r'(?<![a-zA-Z0-9._%+-])[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}', text):
         failures.append("Email address detected in content.")
         
     return failures
 
 def audit_report(report_id: str) -> Dict[str, Any]:
-    report_path = get_safe_report_path(report_id)
-    report_json_path = report_path / "report.json"
-    
+    get_safe_report_path(report_id)
+    return audit_data(report_id, inspect_report(report_id))
+
+
+def audit_data(report_id: str, report_data: dict | None) -> Dict[str, Any]:
+    """Check the same decoded report that will be rendered."""
     warnings = []
     failures = []
     
-    report_data = inspect_report(report_id)
     
     if not report_data:
         failures.append("Report JSON manifest is missing or invalid.")
@@ -69,7 +71,7 @@ def audit_report(report_id: str) -> Dict[str, Any]:
 
     # Check for secrets
     report_str = json.dumps(report_data)
-    secret_fails = _check_secrets(report_str)
+    secret_fails = _check_secrets(report_str, encoded=True)
     failures.extend(secret_fails)
     
     status = "pass"

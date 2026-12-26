@@ -179,3 +179,38 @@ def test_wire_page_contract_and_selected_index(tmp_path, version, engine):
                 offset = end
     finally:
         peer.close()
+
+
+@pytest.mark.parametrize("query", ["z" * 4097, "x\x00z", " ".join(f"clm_{i:016x}" for i in range(33))])
+def test_planner_rejects_unbounded_queries_before_open(query, monkeypatch):
+    from scripts import mcp_tools, request_context
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("invalid request opened a store")
+
+    monkeypatch.setattr(request_context, "open_store", forbidden)
+    assert isinstance(mcp_tools.tool_planned_search(query), mcp_tools.ToolFailure)
+
+
+def test_planner_discards_hits_if_index_changes(tmp_path, monkeypatch):
+    import sqlite3
+    from scripts import mcp_tools, query_planner, request_context, store_handle
+
+    db = tmp_path / "scratch.sqlite"
+    sqlite3.connect(db).close()
+    monkeypatch.setattr(request_context, "for_home", lambda caller: request_context.RequestContext(
+        caller, frozenset({"READ"}), frozenset({"test"})
+    ))
+    monkeypatch.setattr(request_context, "open_store", lambda *_: store_handle.StoreHandle(
+        "test", tmp_path, db, tmp_path / "unused"
+    ))
+
+    def replace_index(*args, **kwargs):
+        replacement = tmp_path / "new.sqlite"
+        sqlite3.connect(replacement).close()
+        replacement.replace(db)
+
+    monkeypatch.setattr(query_planner, "plan_search", replace_index)
+    result = mcp_tools.tool_planned_search("orchard")
+    assert isinstance(result, mcp_tools.ToolFailure)
+    assert "index changed" in result

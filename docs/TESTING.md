@@ -2,6 +2,68 @@
 
 Zurvan has a robust multi-layered testing strategy enforced by a master quality gate.
 
+## Planned search and evidence packs
+
+Build the Rust server in a disposable checkout and point `CANDIDATE` at the
+result. The [comparison](../scripts/mcp_planner_parity.py) generates its own
+store and uses the local MiniLM cache offline. Add `--mock` for mechanics.
+Use the same Python environment as Zurvan, including `tokenizers`.
+
+```bash
+CANDIDATE=rust/zurvan-mcp/target/release/zurvan-mcp
+python -m scripts.mcp_planner_parity --binary "$CANDIDATE"
+python -m pytest -q tests/test_mcp_planner_parity.py tests/test_context_compiler.py
+```
+
+Check both servers on both protocols. The comparison requires the same route,
+status, resolver, ordered IDs and tiers as the Python reference. It also tests
+a retracted claim against an older index and an incompatible keyword request.
+Use `--fixture-only` to create a private temporary DEV fixture with 12 authored
+queries for paired `scripts.eval_search` runs. This option retains the generated
+store and prints its paths. Ordinary parity runs remove their temporary data.
+
+The [fresh evidence study](evaluation/2026-12-27-z4-fresh-evidence.md)
+uses a disjoint generated corpus and labelled targets. Point
+`TOKENIZER_JSON` at the local tokenizer named in the study.
+
+```bash
+python -m scripts.eval_context_fresh --tokenizer "$TOKENIZER_JSON"
+python -m pytest -q tests/test_eval_context_fresh.py tests/test_publication_documents.py
+```
+
+Install both [optional renderers](publication/export-formats.md) to
+exercise binary export round trips. Check skipped cases in the test summary.
+
+## Concurrent readers after an edit
+
+Set `BASELINE` and `CANDIDATE` to two trusted local release executables. The
+[reader comparison](../scripts/bench_refresh_readers.py) creates a fresh
+temporary store. It accepts no existing store. Start with a small run.
+
+```bash
+python -m scripts.bench_refresh_readers --baseline "$BASELINE" --candidate "$CANDIDATE" \
+  --readers 4 --pages 16 --chunks 256 --rounds 2 --mock
+```
+
+Omit `--mock` for cached MiniLM. The study holds two groups of 1, 4 or 16
+servers open and alternates which group reads first. Budget memory for both.
+Each round makes a managed one-page edit, waits for both indexes, then times
+three calls per reader. A wrong revision, empty answer, degraded search or
+response mismatch stops the run. The JSON lines include the binaries, input
+manifests, elapsed time through refresh completion, response digests and
+group maxima. The summary reports p95 only with at least 20 rounds. Write
+time includes starting the one-shot worker. The second group benefits from
+prior reads. This measures local stdio. Keep device, transport and production
+qualification separate under the [release checklist](superpowers/plans/2026-12-15-refresh-and-first-search.md#task-5--prove-the-release-and-recovery-path).
+
+Add `--join-scans` to request in-flight sharing on the candidate alone.
+The header records the request. A long socket path or unsupported host
+can still lead to ordinary local scans. Choose a short private temporary
+directory on macOS. Confirm joins using `ZURVAN_MCP_PROFILE=1` on the
+server in a separate run and compare semantic scan counts with the
+number of requests. The [scale study](audits/2026-12-27-concurrent-search.md)
+also measures distinct callers, preparation and launch.
+
 ## Automatic refresh after log edits
 
 Use a private, initialized store and an interpreter with the project requirements and the offline MiniLM weights. Check the selected store with `scripts/zurvan knowledge status` first. The watcher is optional. Run only one watcher per store.
@@ -165,3 +227,20 @@ python -m pytest -q tests/test_mcp*.py tests/test_doctor_mcp.py tests/test_insta
 python scripts/e2e_mcp_smoke.py
 python scripts/e2e_mcp_smoke.py --server rust/zurvan-mcp/target/release/zurvan-mcp
 ```
+
+## Source ranking and tight evidence budgets
+
+The [ranking study](evaluation/2026-12-27-z3b-source-ranking.md) scores
+expected pages. The [evidence study](evaluation/2026-12-27-z4-context-quality.md)
+also requires the exact supporting text and verifies every citation.
+Use a disposable checkout with cached MiniLM and set `TOKENIZER_JSON`
+to the pinned local tokenizer described in the study.
+
+```bash
+python -m scripts.eval_context_compiler --tokenizer "$TOKENIZER_JSON"
+python -m scripts.eval_context_compiler --tokenizer "$TOKENIZER_JSON" --compact-ids
+```
+
+Exit 0 means all declared criteria passed, 1 records a measured miss
+and 2 indicates invalid setup or execution. Keep both results. These
+development questions are separate from the sealed ranking evaluation.

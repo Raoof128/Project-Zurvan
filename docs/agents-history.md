@@ -8,6 +8,42 @@ Entries move here verbatim from [AGENTS.md](../AGENTS.md). Links inside the orig
 - [Publication checks](TESTING.md#package-d-publication-checks), [Rust server design](superpowers/specs/2026-10-19-rust-mcp-server-design.md) and [upgrade roadmap](superpowers/specs/2026-10-22-zurvan-audit-and-upgrade-roadmap.md)
 - [Boundary closure](boundary-v1-closure.md) and [archive](agents-history.md)
 
+### 2026-12-27b (Australia/Sydney) — Faster writes, rebuilds and action audit
+
+Raouf:
+- **Scope** — Audit CLI and MCP actions. Reduce startup, add, ingest, rebuild, archive and read times. Check ranking, evidence coverage and safe recovery.
+- **Summary** — Load the selected CLI family, reuse the launcher interpreter, speed up manifest and claim reads and retain verified leading chunks. Build full-text postings in one pass on fresh indexes and reuse a single read transaction. Fix private navigation, report review and snapshot restore. Stage a reader with a smaller macOS buffer, compact row lookup and generation-specific posting lists. Allow pack-local citation IDs behind `--compact-ids`.
+- **Files** — Launcher, CLI, managed writes, builders, Rust reader, compiler, snapshot and publication helpers, isolated studies, tests, guides, receipts and agent archive.
+- **Verification** — Four paired appends cut median publication from 13.74 s to 2.71 s with identical ordered chunk and embedding digests. The [audit](docs/audits/2026-12-27-action-audit.md) covers 122 CLI paths. The final builder cut the append median from 2.38 s to 0.90 s in four new pairs under lighter load. All 130 focused search tests and 80 writer, navigation, snapshot and restore checks passed. Each MCP protocol had 174 passes, two expected differences and no failures. Both completed 300-pair reader comparisons returned matching answers.
+- **Follow-ups** — Keep the active server and default ranking. Investigate the sealed adapter failure before spending another evaluation. Qualify large concurrent reads, recovery and tight-budget coverage on fresh inputs.
+
+### 2026-12-27 (Australia/Sydney) — Planned MCP search and local evidence compilation
+
+Raouf:
+- **Scope** — Continue Package D reader qualification, add the opt-in Z3b planner to both MCP servers and deliver the first single-store Z4 compiler.
+- **Summary** — The planner reports how it resolved a query and keeps ordinary hybrid search unchanged. The compiler checks each structured page against the authorized ledger revision, rechecks the original quotes and measures the full evidence string with a local tokenizer. A paired reader benchmark exercises managed edits through both publications. The release candidate remains separate from the active server.
+- **Files** — Python and Rust MCP readers, resolver, compiler, CLI, parity and reader benchmarks, tests, shared skill, guides, roadmap, status receipts and agent archive.
+- **Verification** — Across three isolated checkouts, 4,493 Python tests passed, 10 skipped and none failed. Rust passed all 170 tests including opt-in cases. The two protocols and two servers passed 128 planned searches per embedding provider. The local development check verified 98 citations and retained all 11 eligible expected sources. See the [measurement record](CHANGELOG.md#2026-12-27-australiasydney--planned-mcp-search-and-local-evidence-compilation).
+- **Follow-ups** — Keep the current scorer and server. Qualify concurrent first searches and recovery on representative hardware, then test the planner and evidence packs on independent questions before considering promotion.
+
+### 2026-12-20i (Australia/Sydney) — MCP documentation and client instructions
+
+Raouf:
+- **Scope** — Check the repository guides against the updated MCP servers and shared skill.
+- **Summary** — Explain page continuation, explicit tool errors, store selection, the claim reader and safe recovery after a write timeout. Correct the Codex quoting guidance and the shared startup text about edits to existing records.
+- **Files** — README, API, architecture, environment, setup, testing, MCP guides, shared server instructions and project logs.
+- **Verification** — Checked 133 documentation files. Both protocol versions produced 175 matching cases and two expected evaluation differences per version. The live guides passed the local link and CLI checks.
+- **Follow-ups** — Rebuild Rust when editing the embedded instructions and reconnect clients after upgrading.
+
+### 2026-12-20h (Australia/Sydney) — Zurvan skill for Codex and Claude Code
+
+Raouf:
+- **Scope** — Bring the shared skill and both personal installations up to date with the MCP reader.
+- **Summary** — Document character offsets, explicit error flags, selected indexes, model startup, safe handling of timed-out writes and the scope of the Python evaluation tools.
+- **Files** — Shared Zurvan skill, agent instructions, change log and agent archive.
+- **Verification** — Both clients discovered the skill outside the checkout. The installed files matched the reviewed source. All 20 tool names and 11 referenced paths were checked. All 45 selected MCP tests passed.
+- **Follow-ups** — Use a fresh session if a client still has the previous instructions in context.
+
 ### 2026-12-20g (Australia/Sydney) — MCP reader and bridge reliability
 
 Raouf:

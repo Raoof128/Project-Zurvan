@@ -1,90 +1,102 @@
-import os
-import sys
-import json
-import tarfile
-import hashlib
+"""Build private release archives with digests of the actual archived bytes."""
+
+from __future__ import annotations
+
 import datetime
+import hashlib
+import json
+import os
+import tarfile
+import tempfile
 from pathlib import Path
+from typing import BinaryIO
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(os.environ.get("ZURVAN_ROOT") or Path(__file__).resolve().parents[1]).resolve()
 SNAPSHOTS_DIR = ROOT / "dist" / "snapshots"
+_OMIT = {".git", ".venv", "__pycache__", "dist"}
 
-def get_hash(filepath: Path) -> str:
-    sha256 = hashlib.sha256()
-    with open(filepath, 'rb') as f:
-        for chunk in iter(lambda: f.read(8192), b''):
-            sha256.update(chunk)
-    return sha256.hexdigest()
 
-def create_snapshot(include_raw: bool = False):
-    SNAPSHOTS_DIR.mkdir(parents=True, exist_ok=True)
-    
-    timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-    snapshot_name = f"zurvan_snapshot_{timestamp}.tar.gz"
-    snapshot_path = SNAPSHOTS_DIR / snapshot_name
+class _DigestReader:
+    def __init__(self, source: BinaryIO):
+        self.source = source
+        self.digest = hashlib.sha256()
+
+    def read(self, size: int) -> bytes:
+        block = self.source.read(size)
+        self.digest.update(block)
+        return block
+
+
+def _add_tree(tar: tarfile.TarFile, path: Path, files: dict[str, str]) -> None:
+    if path.name in _OMIT:
+        return
+    name = path.relative_to(ROOT).as_posix()
+    if path.is_symlink():
+        raise ValueError(f"Cannot snapshot a symbolic link: {name}")
+    if path.is_dir():
+        tar.addfile(tar.gettarinfo(str(path), arcname=name))
+        for child in sorted(path.iterdir()):
+            _add_tree(tar, child, files)
+        return
+    if not path.is_file():
+        raise ValueError(f"Cannot snapshot a special file: {name}")
+
+    # Read and hash the very same open descriptor. A concurrent atomic
+    # publication cannot make the manifest describe a later generation.
+    with path.open("rb") as source:
+        before = os.fstat(source.fileno())
+        info = tar.gettarinfo(arcname=name, fileobj=source)
+        reader = _DigestReader(source)
+        tar.addfile(info, reader)
+        after = os.fstat(source.fileno())
+        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise RuntimeError(f"Source changed during snapshot: {name}")
+        files[name] = reader.digest.hexdigest()
+
+
+def create_snapshot(include_raw: bool = False) -> str:
+    if any(p.is_symlink() for p in (ROOT / "dist", SNAPSHOTS_DIR, ROOT / "data")):
+        raise ValueError("Refused linked snapshot or data directory")
+    SNAPSHOTS_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    name = f"zurvan_snapshot_{timestamp}.tar.gz"
+    snapshot_path = SNAPSHOTS_DIR / name
     manifest_path = SNAPSHOTS_DIR / f"manifest_{timestamp}.json"
-    
-    manifest = {
-        "timestamp": timestamp,
-        "files": {},
-        "version": "0.8.0-dev",
-        "snapshot_name": snapshot_name
-    }
-    
-    include_paths = [
-        "wiki",
-        "docs",
-        "eval",
-        "README.md",
-        "AGENTS.md",
-        "CHANGELOG.md",
-        "data/search.sqlite",
-        "data/graph.sqlite",
+    files: dict[str, str] = {}
+    components = [
+        "wiki", "docs", "eval", "README.md", "AGENTS.md",
+        "CHANGELOG.md", "data/search.sqlite", "data/graph.sqlite",
     ]
-    
     if include_raw:
-        include_paths.append("raw")
-        
-    def filter_tar(tarinfo):
-        # Exclude specific paths
-        excl = [".git", ".venv", "__pycache__", "dist"]
-        for e in excl:
-            if f"/{e}/" in f"/{tarinfo.name}/" or tarinfo.name == e or tarinfo.name.startswith(e + "/"):
-                return None
-        return tarinfo
-
-    print(f"Creating snapshot {snapshot_name}...")
-    
-    with tarfile.open(snapshot_path, "w:gz") as tar:
-        for p in include_paths:
-            full_path = ROOT / p
-            if full_path.exists():
-                tar.add(full_path, arcname=p, filter=filter_tar)
-                
-                if full_path.is_file():
-                    manifest["files"][p] = get_hash(full_path)
-                elif full_path.is_dir():
-                    for root, _, files in os.walk(full_path):
-                        for f in files:
-                            file_path = Path(root) / f
-                            rel_path = file_path.relative_to(ROOT)
-                            # Exclude check
-                            excl = [".git", ".venv", "__pycache__", "dist"]
-                            skip = False
-                            for e in excl:
-                                if e in rel_path.parts:
-                                    skip = True
-                            if not skip:
-                                manifest["files"][str(rel_path)] = get_hash(file_path)
-
-    with open(manifest_path, "w", encoding="utf-8") as f:
-        json.dump(manifest, f, indent=2)
-        
-    print(f"✅ Snapshot created successfully at {snapshot_path.relative_to(ROOT)}")
-    print(f"✅ Manifest created at {manifest_path.relative_to(ROOT)}")
+        components.append("raw")
+    print(f"Creating snapshot {name}...")
+    with tempfile.TemporaryDirectory(dir=SNAPSHOTS_DIR) as temp:
+        archive = Path(temp) / name
+        manifest = Path(temp) / manifest_path.name
+        # Store hard-linked files as independent regular members. Restore
+        # refuses links, and a hard link also needs a complete digest.
+        with tarfile.open(archive, "w:gz", compresslevel=1, dereference=True,
+                          copybufsize=1024 * 1024) as tar:
+            for component in components:
+                path = ROOT / component
+                if path.exists():
+                    _add_tree(tar, path, files)
+        manifest.write_text(json.dumps({
+            "timestamp": timestamp, "files": files,
+            "version": "0.8.0-dev", "snapshot_name": name,
+        }, indent=2), encoding="utf-8")
+        manifest.chmod(0o600)
+        archive.chmod(0o600)
+        os.replace(manifest, manifest_path)
+        os.replace(archive, snapshot_path)
+    print(f"Snapshot created successfully at {snapshot_path.relative_to(ROOT)}")
+    print(f"Manifest created at {manifest_path.relative_to(ROOT)}")
     return str(snapshot_path)
 
+
 def list_snapshots():
+    if any(p.is_symlink() for p in (ROOT / "dist", SNAPSHOTS_DIR, ROOT / "data")):
+        raise ValueError("Refused linked snapshot or data directory")
     SNAPSHOTS_DIR.mkdir(parents=True, exist_ok=True)
     snapshots = list(SNAPSHOTS_DIR.glob("zurvan_snapshot_*.tar.gz"))
     

@@ -17,6 +17,7 @@ pub mod embed;
 pub mod graph;
 pub mod keyword;
 pub mod pages;
+pub mod planner;
 pub mod search;
 pub mod security;
 pub mod selftest;

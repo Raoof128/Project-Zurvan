@@ -215,6 +215,90 @@ def tool_zurvan_search(query: str, hybrid: bool = True, limit: int = 10) -> str:
         return ToolFailure(f"Error searching Zurvan for '{query}': {e}")
 
 
+class PlannedSearch(str):
+    """String-compatible for local callers, with machine-readable MCP fields."""
+
+    def __new__(cls, text: str, **fields):
+        result = super().__new__(cls, text)
+        result.fields = fields
+        return result
+
+
+@_protocol_safe
+def tool_planned_search(query: str, hybrid: bool = True, limit: int = 10) -> str:
+    """Opt-in, single-store search. Never label related hits as exact matches."""
+    from scripts import knowledge_revision as kr
+    from scripts.claim_visibility import page_is_hidden
+    from scripts.direct_resolver import view_for_store
+    from scripts.mcp_cache import _generation
+    from scripts.mcp_security import readable_target
+    from scripts.query_planner import plan_search
+    from scripts.query_router import route
+    from scripts.rebuild_search_index import read_index_meta
+    from scripts.request_context import for_home, open_store
+
+    if not hybrid:
+        return ToolFailure("Planned search requires hybrid=true.")
+    if not 1 <= limit <= 50 or len(query) > 4096 or "\x00" in query or len(route(query).keys) > 32:
+        return ToolFailure("Invalid planned search query or limit.")
+    try:
+        ctx = for_home("mcp")
+        handle = open_store(ctx, next(iter(ctx.allowed_projects)))
+        view = view_for_store(handle)
+        if any(char in str(view.index_path) for char in "?#%"):
+            return ToolFailure("The selected index path contains SQLite URI metacharacters.")
+        # The Python lanes open separate read-only connections. Discard every
+        # hit if publication crosses the operation, even on a same-count swap.
+        generation = _generation(view.index_path)
+        meta = read_index_meta(view.index_path)
+        result = plan_search(ctx, query, view=view, limit=limit, hide_root=view.root)
+        if generation != _generation(view.index_path):
+            return ToolFailure("The search index changed. Retry the read.")
+        route_info = result.route
+        resolver = result.resolution.status if result.resolution else "n/a"
+        hits = []
+        for hit in result.results:
+            path = hit["source_path"]
+            if not path.endswith(".md") or any(p in ("", ".", "..") for p in path.split("/")):
+                continue
+            stored = readable_target(path, root=view.root)
+            if stored is None or not os.path.isfile(stored):
+                continue
+            explicit_claim = route_info.key_kind == "claim" and hit.get("tier") == "T0"
+            canonical = os.path.relpath(stored, view.root)
+            if canonical != path and (explicit_claim or page_is_hidden(view.root, canonical)):
+                continue
+            if not explicit_claim and page_is_hidden(view.root, path):
+                continue
+            hits.append(hit)
+        try:
+            revision = kr.current(view.root).revision
+        except kr.LedgerError:
+            revision = "?"
+        lines = [
+            f"[index rev {meta.get('built_from_revision', '?')} · ledger rev {revision}]",
+            f"Plan: {result.status} ({route_info.query_class}), resolver {resolver}",
+        ]
+        if result.claim_status:
+            lines.append(f"Claim status: {result.claim_status}")
+        lines.append(_format_search_results(hits))
+        return PlannedSearch(
+            _budget("\n".join(lines)),
+            status=result.status,
+            route=route_info.query_class,
+            rules_fired=list(route_info.rules_fired),
+            resolver=resolver,
+            policy_id=result.policy_id,
+            claim_status=result.claim_status,
+            t1_selective=result.t1_selective,
+            tiers=[hit.get("tier", "T2") for hit in hits],
+            chunk_ids=[hit["chunk_id"] for hit in hits],
+        )
+    except Exception:
+        # Keep local paths, raw query text and database diagnostics off the wire.
+        return ToolFailure("Unable to plan search. Check query bounds and zurvan_status.")
+
+
 ORIENT_PAGES = 3
 ORIENT_PAGE_CHARS = 2000
 

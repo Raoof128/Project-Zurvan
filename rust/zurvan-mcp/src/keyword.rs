@@ -215,6 +215,22 @@ impl KeywordCache {
         Some(b)
     }
 
+    /// A burst of stdio clients can otherwise rewrite the same large blob
+    /// once per process. Only speculative warmup uses this nonblocking lock.
+    /// Real requests always re-walk and validate the current files themselves.
+    pub(crate) fn warm(&self, root: &Path) {
+        let Ok(dir) = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(root)
+        else {
+            return;
+        };
+        if dir.try_lock().is_ok() {
+            let _ = self.search(root, "", 1);
+        }
+    }
+
     /// `search::keyword(root, query, limit)`, the same hits in the same order.
     pub fn search(&self, root: &Path, query: &str, limit: usize) -> Vec<Hit> {
         let Ok(root_c) = root.canonicalize() else { return crate::search::keyword(root, query, limit) };
@@ -463,6 +479,23 @@ mod tests {
         for q in QUERIES {
             assert_eq!(cache.search(root, q, 10), crate::search::keyword(root, q, 10), "query {q:?}");
         }
+    }
+
+    #[test]
+    fn only_one_speculative_warmup_per_store() {
+        let (_d, _o, root) = store();
+        let cache = KeywordCache::new(vec![root.join("data/cache")]);
+        let owner = fs::File::open(&root).unwrap();
+        owner.try_lock().unwrap();
+        cache.warm(&root);
+        assert_eq!(cache.builds(), 0);
+        drop(owner);
+        cache.warm(&root);
+        assert_eq!(cache.builds(), 1);
+        let _hold = fs::File::open(&root).unwrap();
+        _hold.try_lock().unwrap();
+        fs::write(root.join("wiki/a.md"), "gamma changed").unwrap();
+        assert_same(&cache, &root);
     }
 
     /// The cache is an accelerator, never a change of results: every query

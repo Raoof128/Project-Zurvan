@@ -4,7 +4,7 @@
 `wiki/index.md`. That makes it a privacy boundary, not just formatting: leaking
 the filenames of gitignored pages (wiki/sources, AutoConcept-*, Claim-*, note-*)
 is how private document titles previously reached the public remote. These
-tests cover the categorisation, the gitignore exclusion, and the fail-open path.
+tests cover the categorisation, the gitignore exclusion, and the private fallback.
 """
 
 import subprocess
@@ -49,10 +49,10 @@ def _stub_gitignore(monkeypatch, ignored_suffixes):
         if list(cmd[:2]) != ["git", "check-ignore"]:
             return real_run(cmd, *args, **kwargs)
         hits = [
-            line for line in kwargs["input"].splitlines()
-            if any(line.endswith(suffix) for suffix in ignored_suffixes)
+            line for line in kwargs["input"].split(b"\0")
+            if any(line.endswith(suffix.encode()) for suffix in ignored_suffixes)
         ]
-        return subprocess.CompletedProcess(cmd, 0, stdout="\n".join(hits), stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout=b"\0".join(hits), stderr=b"")
     monkeypatch.setattr(rebuild_index_mod.subprocess, "run", _run)
 
 
@@ -148,17 +148,17 @@ def test_gitignored_returns_empty_for_no_candidates():
     assert _gitignored([], ".") == set()
 
 
-def test_gitignored_fails_open_when_git_is_missing(monkeypatch):
-    """Fail-open lists nothing extra rather than crashing the rebuild."""
+def test_gitignored_hides_all_candidates_when_git_is_missing(monkeypatch):
+    """Missing Git cannot positively identify trackable files."""
     def _boom(*_args, **_kwargs):
         raise FileNotFoundError("git not found")
     monkeypatch.setattr(rebuild_index_mod.subprocess, "run", _boom)
 
-    assert _gitignored(["wiki/sources/a.md"], ".") == set()
+    assert _gitignored(["wiki/sources/a.md"], ".") == {"wiki/sources/a.md"}
 
 
 def test_index_rebuild_survives_git_being_unavailable(tmp_path, monkeypatch):
-    """Fail-open means every page is listed — the index still rebuilds."""
+    """Keep navigation available without listing unverified titles."""
     wiki = tmp_path / "wiki"
     _page(wiki, "decisions/a.md")
 
@@ -168,4 +168,41 @@ def test_index_rebuild_survives_git_being_unavailable(tmp_path, monkeypatch):
 
     rebuild_index(str(wiki))
 
-    assert "a.md" in (wiki / "index.md").read_text(encoding="utf-8")
+    assert "a.md" not in (wiki / "index.md").read_text(encoding="utf-8")
+
+
+def test_noop_does_not_write_or_replace_index(tmp_path, monkeypatch):
+    wiki = tmp_path / "wiki"
+    _page(wiki, "decisions/apricot.md")
+    _stub_gitignore(monkeypatch, set())
+    rebuild_index(wiki)
+
+    def reject_write(*args):
+        pytest.fail("identical navigation triggered a second managed write")
+
+    monkeypatch.setattr("scripts.safe_write.write_file_safely", reject_write)
+    rebuild_index(wiki)
+
+
+def test_navigation_refuses_hard_link(tmp_path):
+    wiki = tmp_path / "wiki"
+    wiki.mkdir(exist_ok=True)
+    original = tmp_path / "sentinel.md"
+    original.write_text("unchanged")
+    (wiki / "index.md").hardlink_to(original)
+    with pytest.raises(PermissionError, match="hard-linked"):
+        rebuild_index(wiki)
+    assert original.read_text() == "unchanged"
+
+
+def test_ignore_non_ascii_private_name_and_nonzero_git_errors(tmp_path):
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    wiki = tmp_path / "wiki"
+    _page(wiki, "decisions/ایران.md")
+    _page(wiki, "decisions/shown.md")
+    (tmp_path / ".gitignore").write_text("wiki/decisions/ایران.md\n")
+    rebuild_index(wiki)
+    content = (wiki / "index.md").read_text()
+    assert "shown.md" in content and "ایران" not in content
+    other = tmp_path / "not-a-repo"
+    assert _gitignored(["x.md"], str(other)) == {"x.md"}

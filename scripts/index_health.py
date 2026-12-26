@@ -77,6 +77,9 @@ def inspect_index(db_path, deep: bool = False, *, map_candidate: bool = False) -
     """Raw facts about an index file. Raises sqlite3.Error if unreadable."""
     conn = sqlite3.connect(Path(db_path).absolute().as_uri() + "?mode=ro", uri=True)
     try:
+        # Integrity checks visit index pages repeatedly. Bound the pager's
+        # working set separately from file mapping, which SQLite may clamp.
+        conn.execute("PRAGMA cache_size=-65536")
         if map_candidate:
             # Only the builder opts in, after closing its private database.
             # No writer can truncate it during this read. SQLite clamps the

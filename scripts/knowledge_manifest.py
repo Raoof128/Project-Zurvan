@@ -38,14 +38,26 @@ def manifest_sha(files, root) -> str:
     where `Path.resolve().relative_to()` is a syscall per file. Measured: the
     second resolve alone doubled the hash from 109 ms to 226 ms.
     """
-    base = Path(root).resolve()
+    base = str(Path(root).resolve())
+    prefix = os.path.join(base, "")
     h = hashlib.sha256()
     h.update(f"scope={ks.SCOPE_VERSION}\x00".encode())
     for path in sorted(str(p) for p in files):
-        p = path if os.path.isabs(path) else os.path.join(str(base), path)
+        p = path if os.path.isabs(path) else os.path.join(base, path)
         try:
             st = os.stat(p)
-            rel = os.path.relpath(p, str(base))
+            # The walk supplies normalized paths under a resolved POSIX root.
+            # Slice only at a component boundary, keeping relpath for aliases,
+            # traversal, other roots and platforms with case-folding rules.
+            if (
+                os.name == "posix"
+                and p.startswith(prefix)
+                and p != prefix
+                and os.path.normpath(p) == p
+            ):
+                rel = p[len(prefix):]
+            else:
+                rel = os.path.relpath(p, base)
         except (OSError, ValueError) as exc:
             raise ManifestUnavailable(f"cannot manifest {p}: {exc}") from exc
         if rel.startswith(".."):
@@ -58,7 +70,7 @@ def manifest_sha(files, root) -> str:
 def authoritative_manifest(root=None) -> str:
     base = ks.store_root(root)
     try:
-        files = ks.authoritative_files(base)
+        files = ks.authoritative_paths(base)
     except OSError as exc:
         raise ManifestUnavailable(f"cannot list {base / 'wiki'}: {exc}") from exc
     return manifest_sha(files, base)

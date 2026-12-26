@@ -89,6 +89,45 @@ def test_decision_slug_resolves_to_t0(ctx, view):
     assert r.results and r.results[0]["source_path"] == "wiki/decisions/some-decision-slug.md"
 
 
+def test_oversized_decision_slug_keeps_original_semantic_query(ctx, view):
+    # Valid as a query, too long for a decision page filename on APFS or ext4.
+    query = "a-b-" * 63 + "abcd"
+    calls = []
+
+    def search(text, limit):
+        calls.append((text, limit))
+        return [chunk("semantic")]
+
+    result = plan_search(ctx, query, view=view, limit=3, hybrid_fn=search)
+    assert result.route.query_class == "semantic"
+    assert "decision_slug" not in result.route.rules_fired
+    assert calls == [(query, 3)]
+    assert result.results == [chunk("semantic")]
+
+
+def test_oversized_decision_key_is_a_miss_when_resolved_directly(ctx, view):
+    from scripts.direct_resolver import resolve
+    from scripts.query_router import route
+
+    routed = route("long-" + "s" * 500, decision_exists=lambda _: True)
+    assert routed.key_kind == "decision"
+    result = resolve(ctx, view, routed)
+    assert result.status == "miss" and not result.pages
+
+
+def test_decision_probe_preserves_unrelated_io_errors(ctx, view, monkeypatch):
+    import errno
+    from pathlib import Path
+
+    def broken(path):
+        raise OSError(errno.EIO, "decision probe failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "is_file", broken)
+        with pytest.raises(OSError, match="decision probe failed"):
+            plan_search(ctx, "some-decision-slug", view=view, hybrid_fn=lambda q, n: [])
+
+
 def test_routed_policy_id(ctx, view):
     assert plan_search(ctx, CLAIM, view=view, hybrid_fn=lambda q, n: []).policy_id == "routed_tiers_v2"
 

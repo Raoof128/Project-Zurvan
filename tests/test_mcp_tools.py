@@ -25,9 +25,16 @@ def test_tool_zurvan_search(monkeypatch, tmp_path):
 
     assert "test_mcp_search.md" in result
 
-def test_tool_zurvan_graph_stats_struct():
+def test_tool_zurvan_graph_stats_struct(tmp_path, monkeypatch):
+    from functools import partial
+    from scripts import graph_query, graph_schema, mcp_tools
+
+    # The imported get_stats default captures a store path at import time.
+    db = str(tmp_path / "graph.sqlite")
+    graph_schema.setup_graph_schema(db)
+    monkeypatch.setattr(mcp_tools, "get_stats", partial(graph_query.get_stats, db))
     stats = tool_zurvan_graph_stats_struct()
-    assert set(stats.keys()) == {"nodes", "edges"}
+    assert stats == {"nodes": 0, "edges": 0}
     assert isinstance(stats["nodes"], int)
     assert isinstance(stats["edges"], int)
 

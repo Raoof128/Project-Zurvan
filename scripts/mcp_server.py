@@ -56,6 +56,12 @@ def _tool(**options):
                     content=[TextContent(type="text", text=str(value))],
                     is_error=True,
                 )
+            if isinstance(value, tools.PlannedSearch):
+                return CallToolResult(
+                    content=[TextContent(type="text", text=str(value))],
+                    structured_content={"result": str(value), **value.fields},
+                    is_error=False,
+                )
             return value
 
         mcp.tool(**options)(invoke)
@@ -88,6 +94,7 @@ def zurvan_search(
     query: Annotated[str, Field(description="Natural-language or keyword query.")],
     hybrid: Annotated[bool, Field(description="Blend FTS5 keyword scoring with local embeddings (best for conceptual queries). False = pure keyword scan.")] = True,
     limit: Annotated[int, Field(description="Maximum number of results to return.", ge=1, le=50)] = 10,
+    plan: Annotated[bool, Field(description="Opt in to exact routing with hybrid fill. Check status and route before using matches. Requires hybrid=true.")] = False,
 ) -> str:
     """Search the Zurvan knowledge base and return ranked matches.
 
@@ -96,6 +103,8 @@ def zurvan_search(
     and (in hybrid mode) the matched heading plus a short text snippet, so you
     can judge relevance without opening every file.
     """
+    if plan:
+        return tools.tool_planned_search(query, hybrid, limit)
     return tools.tool_zurvan_search(query, hybrid, limit)
 
 @_tool(title="Orient on a topic", annotations=READ_ONLY)
