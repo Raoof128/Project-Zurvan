@@ -1,5 +1,22 @@
 ## Change Log
 
+### 2026-12-27e (Australia/Sydney) — Upgrade verification and source handoff
+
+Raouf:
+- **Scope** — Record the tested source revision and the decisions that remain open after the [action audit](docs/audits/2026-12-27-action-audit.md).
+- **Summary** — Revision `92c8a42` contains the write and rebuild improvements, MCP planner, evidence compiler, document exports and recovery work. The installed reader and default ranking remain unchanged.
+- **Files** — Change log, agent history, status receipts and index, refresh plan and upgrade roadmap.
+- **Verification** — The [isolated suite](docs/audits/2026-12-27-concurrent-search.md#verification) passed 4,632 Python tests with 10 skips and six warnings. All 182 Rust tests passed. Neither suite had failures. Both MCP protocols passed compatibility checks with two expected differences each.
+- **Follow-ups** — Sixteen identical requests met the one-second target on the generated workload. Distinct requests missed it. Keep the reader options off by default and obtain an operator's sanitized failure stage before another protected evaluation.
+
+The [refresh and recovery study](docs/audits/2026-12-27-reader-and-recovery.md)
+covers all seven generated update patterns. The [concurrency study](docs/audits/2026-12-27-concurrent-search.md)
+records the first-call p95 of 550 ms for 16 identical requests and the
+stopped trials for distinct queries. Its [managed-edit results](docs/audits/2026-12-27-concurrent-search.md#managed-edits-and-recovery)
+include 2,520 mock and 48 MiniLM responses. Every comparison matched.
+The [status index](docs/status/index.md) distinguishes local verification
+from promotion.
+
 ### 2026-12-27d (Australia/Sydney) — Concurrent Mac searches and planner startup
 
 Raouf:

@@ -77,6 +77,15 @@ See `CLAUDE.md` for the agent quickstart (commands, layout).
 
 ## Change Entries
 
+### 2026-12-27e (Australia/Sydney) — Upgrade verification and source handoff
+
+Raouf:
+- **Scope** — Record the tested source revision and the decisions that remain open after the [action audit](docs/audits/2026-12-27-action-audit.md).
+- **Summary** — Revision `92c8a42` contains the write and rebuild improvements, MCP planner, evidence compiler, document exports and recovery work. The installed reader and default ranking remain unchanged.
+- **Files** — Change log, agent history, status receipts and index, refresh plan and upgrade roadmap.
+- **Verification** — The [isolated suite](docs/audits/2026-12-27-concurrent-search.md#verification) passed 4,632 Python tests with 10 skips and six warnings. All 182 Rust tests passed. Neither suite had failures. Both MCP protocols passed compatibility checks with two expected differences each.
+- **Follow-ups** — Sixteen identical requests met the one-second target on the generated workload. Distinct requests missed it. Keep the reader options off by default and obtain an operator's sanitized failure stage before another protected evaluation.
+
 ### 2026-12-27d (Australia/Sydney) — Concurrent Mac searches and planner startup
 
 Raouf:
@@ -85,15 +94,6 @@ Raouf:
 - **Files** — Rust reader, CLI and dependency lock, Python direct resolver, managed-edit harness, regressions, operations guide, measurement report, roadmap, plan and receipts.
 - **Verification** — With 16 simultaneous readers the first-call p95 was 550 ms for identical requests. Distinct requests missed the one-second target with two Rayon workers per client. Both runs on the generated MiniLM index matched 12/12 top results. The [study](docs/audits/2026-12-27-concurrent-search.md) identifies the builds, preparation overhead and stopped trials.
 - **Follow-ups** — Keep the active reader and ranking. Check independent application loads and cold storage before promotion. Obtain the sanitized failure stage from the operator before any further protected evaluation.
-
-### 2026-12-27c (Australia/Sydney) — Source scans, reader timing and recovery
-
-Raouf:
-- **Scope** — Finish the refresh, concurrent reader, protected adapter and evidence checks. Complete both document export paths.
-- **Summary** — Check file types during the strict walk and again on open. Preserve source hashes, reject late publication changes and retry failed directory sync. Handle oversized decision names. Read one initial vector block on macOS and use smaller reads after repeated stalls. Add local PDF and editable Word export.
-- **Files** — Inventory, refresh worker, SQLite publisher, resolver, publication helpers, Rust vectors, synthetic studies, tests, guides, receipts and archive.
-- **Verification** — Five pairs on 10,009 pages reduced median inventory time from 1.84 to 1.02 s with identical ordered fingerprints. All seven [refresh patterns](docs/audits/2026-12-27-reader-and-recovery.md) passed. The candidate matched 2,520 responses after managed edits. Compact references covered 42/42 [fresh evidence targets](docs/evaluation/2026-12-27-z4-fresh-evidence.md) at tight budgets. Rust passed 174 tests. Both document formats reopened with citations.
-- **Follow-ups** — Keep the installed server and ranking. At scale 16 readers missed the one-second target. Cold storage and power loss remain unverified. Obtain the protected failure stage before another evaluation.
 
 Newest first. Entries older than the most recent two are archived **verbatim** in
 [docs/agents-history.md](docs/agents-history.md); append new entries here per the change protocol.

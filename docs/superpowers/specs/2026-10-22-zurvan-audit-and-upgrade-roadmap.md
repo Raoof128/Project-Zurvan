@@ -446,6 +446,10 @@ refresh patterns matched the expected content. No promotion.
 
 ### Concurrent macOS reader follow-up, 27 December 2026
 
+The [verification record](../../audits/2026-12-27-concurrent-search.md#verification)
+covers source revision `92c8a42`. The installed executable and default
+ranking remain unchanged.
+
 With 16 simultaneous readers the first-call p95 was 550 ms for identical requests. Distinct requests missed the one-second target with two Rayon workers per client. The [concurrent search study](../../audits/2026-12-27-concurrent-search.md)
 records the cost of preparing common terms, the storage conditions,
 the full response comparisons and the stopped runs. Keep both switches

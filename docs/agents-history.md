@@ -8,6 +8,15 @@ Entries move here verbatim from [AGENTS.md](../AGENTS.md). Links inside the orig
 - [Publication checks](TESTING.md#package-d-publication-checks), [Rust server design](superpowers/specs/2026-10-19-rust-mcp-server-design.md) and [upgrade roadmap](superpowers/specs/2026-10-22-zurvan-audit-and-upgrade-roadmap.md)
 - [Boundary closure](boundary-v1-closure.md) and [archive](agents-history.md)
 
+### 2026-12-27c (Australia/Sydney) — Source scans, reader timing and recovery
+
+Raouf:
+- **Scope** — Finish the refresh, concurrent reader, protected adapter and evidence checks. Complete both document export paths.
+- **Summary** — Check file types during the strict walk and again on open. Preserve source hashes, reject late publication changes and retry failed directory sync. Handle oversized decision names. Read one initial vector block on macOS and use smaller reads after repeated stalls. Add local PDF and editable Word export.
+- **Files** — Inventory, refresh worker, SQLite publisher, resolver, publication helpers, Rust vectors, synthetic studies, tests, guides, receipts and archive.
+- **Verification** — Five pairs on 10,009 pages reduced median inventory time from 1.84 to 1.02 s with identical ordered fingerprints. All seven [refresh patterns](docs/audits/2026-12-27-reader-and-recovery.md) passed. The candidate matched 2,520 responses after managed edits. Compact references covered 42/42 [fresh evidence targets](docs/evaluation/2026-12-27-z4-fresh-evidence.md) at tight budgets. Rust passed 174 tests. Both document formats reopened with citations.
+- **Follow-ups** — Keep the installed server and ranking. At scale 16 readers missed the one-second target. Cold storage and power loss remain unverified. Obtain the protected failure stage before another evaluation.
+
 ### 2026-12-27b (Australia/Sydney) — Faster writes, rebuilds and action audit
 
 Raouf:

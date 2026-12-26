@@ -24,6 +24,7 @@ _none recorded_
 
 | Date | Item | Evidence | Note |
 |---|---|---|---|
+| 2026-12-27 | Upgrade verification at 92c8a42 | `docs/audits/2026-12-27-concurrent-search.md#verification` | 4,632 Python and 182 Rust tests passed with no failures. Ten Python tests skipped. Keep the installed reader and default ranking. |
 | 2026-12-27 | Concurrent macOS first searches | `docs/audits/2026-12-27-concurrent-search.md` | With 16 simultaneous readers the first-call p95 was 550 ms for identical requests. Distinct requests missed the one-second target with two Rayon workers per client. Both options remain off by default. |
 | 2026-12-27 | Private common-term preparation | `rust/zurvan-mcp/src/search/postings/prepared.rs` | Compared SQLite weights bit for bit and exercised malformed caches, replacement and permission checks. |
 | 2026-12-27 | Short metadata reads | `tests/test_direct_resolver.py` | A complete closing delimiter in the first 4 KiB avoids additional body reads. Long headers retain the original limit. |
